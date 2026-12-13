@@ -6,6 +6,13 @@ name: dong-goi-portable
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths:
+      - dlib_tool.py
+      - selfcheck.py
+      - chay.bat
+      - HDSD.txt
+      - .github/workflows/release.yml
   workflow_dispatch:
 
 permissions:
@@ -29,6 +36,10 @@ jobs:
           # nên khi selftest nó tự chèn sys.path (không phụ thuộc ._pth).
           $pth = Get-ChildItem python\python*._pth | Select-Object -First 1
           if (-not (Select-String -Path $pth -Pattern '^\.$' -Quiet)) { Add-Content $pth '.' }
+
+      - name: Chặn code hỏng (selfcheck)
+        shell: pwsh
+        run: python selfcheck.py
 
       - name: Ghép bộ chạy
         shell: pwsh
