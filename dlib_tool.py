@@ -1233,7 +1233,7 @@ async function tick(){
   $('bar').style.width=(s.total?Math.min(100,100*s.done/s.total):0)+'%';
   $('gain').textContent=(s.gain&&(s.gain[0]||s.gain[1]))?('+'+s.gain[0]+'💎 +'+s.gain[1]+'pt'):'';
   const sel=$('acct'),cur=sel.value;
-  const opts=(s.accounts||[]).map(a=>'<option value="'+a+'"'+(a===s.code?' selected':'')+'>'+a+'</option>').join('');
+  const opts=(s.accounts||[]).map(a=>'<option value="'+esc(a)+'"'+(a===s.code?' selected':'')+'>'+esc(a)+'</option>').join('');
   if(sel.dataset.k!==opts){sel.dataset.k=opts;sel.innerHTML=opts||'<option value="">—</option>';}
   if(s.log&&s.log!==last){last=s.log;const el=$('log');const bot=el.scrollTop+el.clientHeight>=el.scrollHeight-40;el.textContent=s.log;if(bot)el.scrollTop=el.scrollHeight}
  }catch(e){}
