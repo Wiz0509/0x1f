@@ -1,0 +1,781 @@
+#!/usr/bin/env python3
+"""Self-check offline cho dlib_tool.py — không gọi mạng, không dùng tài khoản thật.
+
+    python3 selfcheck.py          # hoac: python3 dlib_tool.py selftest
+"""
+import json
+import os
+import random
+import stat
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("DLIB_DATA", tempfile.mkdtemp(prefix="dlib-selfcheck-"))
+
+import dlib_tool as T  # noqa: E402
+
+T.MIN_READ = 0          # test không được ngủ 75s
+T.PAGE_SLEEP = 0        # ... cũng không ngủ 1,05s/trang
+
+
+def _reset_learned():
+    T.STATE["learned"] = {}
+
+
+FAILED = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        print("  ok   %s" % name)
+    else:
+        print("  FAIL %s %s" % (name, detail))
+        FAILED.append(name)
+
+
+def eq(name, got, want):
+    check(name, got == want, "got %r want %r" % (got, want))
+
+
+# ------------------------------------------------------------------ 1. đáp án
+
+def test_build_answers():
+    print("build_answers")
+    data = {"questions": [
+        {"quest_type": 0, "answers": [{"answer_no": 1, "answer_iscorrect": False},
+                                      {"answer_no": 3, "answer_iscorrect": True}]},
+        {"quest_type": 4, "answers": [{"answer_no": 1, "answer_name": "A", "answer_iscorrect": False},
+                                      {"answer_no": 2, "answer_name": "B", "answer_iscorrect": True}]},
+        {"quest_type": 7, "answers": [{"answer_no": 1, "answer_name": "sai", "answer_iscorrect": False},
+                                      {"answer_no": 2, "answer_name": "đúng", "answer_iscorrect": True}]},
+    ]}
+    out = T.build_answers(data)
+    eq("tra ve chinh dict", out is data, True)
+    eq("quest_type 0 -> answer_no", data["questions"][0]["answer_value"], 3)
+    eq("quest_type 4 -> [answer_name]", data["questions"][1]["answer_value"], ["B"])
+    eq("quest_type 7 -> answer_name", data["questions"][2]["answer_value"], "đúng")
+
+
+def test_build_answers_all_quest_types():
+    print("build_answers: du 9 loai quest_type")
+    q = lambda qt, ans: {"quest_type": qt, "answers": ans}
+    one = [{"answer_no": 1, "answer_iscorrect": False}, {"answer_no": 4, "answer_iscorrect": True}]
+    names = [{"answer_no": 1, "answer_name": "b", "answer_iscorrect": False},
+             {"answer_no": 2, "answer_name": "a", "answer_iscorrect": True}]
+    cases = {
+        0: (T.build_answers({"questions": [q(0, one)]})["questions"][0]["answer_value"], 4),
+        3: (T.build_answers({"questions": [q(3, one)]})["questions"][0]["answer_value"], 4),
+        4: (T.build_answers({"questions": [q(4, names)]})["questions"][0]["answer_value"], ["a"]),
+        5: (T.build_answers({"questions": [q(5, names)]})["questions"][0]["answer_value"], ["a"]),
+        6: (T.build_answers({"questions": [q(6, names)]})["questions"][0]["answer_value"], ["a"]),
+        8: (T.build_answers({"questions": [q(8, one)]})["questions"][0]["answer_value"], "4"),
+    }
+    for qt, (got, want) in cases.items():
+        eq("quest_type %d" % qt, got, want)
+    nine = [{"answer_no": 1, "answer_iscorrect": True}, {"answer_no": 2, "answer_iscorrect": False},
+            {"answer_no": 3, "answer_iscorrect": True}]
+    nine[0]["answer_name"] = "x"
+    eq("quest_type 9 -> [bool] theo answer_iscorrect",
+       T.build_answers({"questions": [q(9, nine)]})["questions"][0]["answer_value"],
+       [True, False, True])
+    seven = [{"answer_no": 1, "answer_name": "  đáp án đúng  ", "answer_iscorrect": True}]
+    eq("quest_type 7 -> chuoi",
+       T.build_answers({"questions": [q(7, seven)]})["questions"][0]["answer_value"],
+       "  đáp án đúng  ")
+
+
+def test_build_answers_fail():
+    print("build_answers thieu dap an")
+    eq("không có answer_iscorrect -> None",
+       T.build_answers({"questions": [{"quest_type": 0, "answers": [{"answer_no": 1}]}]}), None)
+    eq("đề rỗng vẫn trả dict", isinstance(T.build_answers({"questions": []}), dict), True)
+
+
+# ------------------------------------------------------------------ 2. worker
+
+def test_clamp_workers():
+    print("clamp_workers")
+    eq("0 -> mac dinh", T.clamp_workers(0), T.DEFAULT_WORKERS)
+    eq("None -> mac dinh", T.clamp_workers(None), T.DEFAULT_WORKERS)
+    eq("rac -> mac dinh", T.clamp_workers("abc"), T.DEFAULT_WORKERS)
+    eq("tran 96", T.clamp_workers(999), 96)
+    eq("san 1", T.clamp_workers(-5), 1)
+    eq("giu nguyen 7", T.clamp_workers(7), 7)
+
+
+# ------------------------------------------------------------------ 3. bí mật
+
+def test_mask():
+    print("mask (không lộ bí mật)")
+    eq("mật khẩu dài", T.mask("MatKhau@2026"), "MatK…")
+    eq("chuoi ngan giu nguyen", T.mask("abc"), "abc")
+    eq("None", T.mask(None), "")
+
+
+def test_secrets_never_leak():
+    print("không lộ mật khẩu/token ra log và API")
+    secret, tok = "MatKhau@2026", "eyJhbGciOiJIUzI1NiJ9.than.body"
+    with T.LOCK:
+        T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": secret,
+                                             "school": "s", "token": tok}}
+        T.ACCT["active"] = "8000000001"
+    T.LOG.clear()
+    T.log("đăng nhập:", T.mask("8000000001"))
+    T.PROFILE["t"] = time.time()      # dùng cache: test phải chạy offline
+    T.PROFILE["v"] = (0, 0, 0, 0)
+    blob = "\n".join(T.LOG) + json.dumps(T.status(), ensure_ascii=False)
+    check("mật khẩu không xuất hiện", secret not in blob)
+    check("token không xuất hiện", tok not in blob)
+    check("mask() cat bot ma", T.mask(secret) != secret)
+
+
+# ------------------------------------------------------------------ 4. state
+
+def test_state_atomic_and_permission():
+    print("state + quyen file")
+    with T.LOCK:
+        T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x",
+                                             "school": "thcs-myan.thuthua", "token": "t"}}
+        T.ACCT["active"] = "8000000001"
+    T._save_accounts()
+    mode = stat.S_IMODE(os.stat(T.ACCOUNTS_FILE).st_mode)
+    eq("accounts.json là 0600", mode, 0o600)
+    with open(T.ACCOUNTS_FILE) as f:
+        saved = json.load(f)
+    eq("lưu đúng tài khoản", sorted(saved["accounts"]), ["8000000001"])
+
+    T.STATE.update(lanes={}, practice={})
+    T.mark_done("docs", "d0c8ff8801c23b47", True, pages=3)
+    T.save_state()
+    eq("state theo ma hoc sinh", os.path.basename(T.state_file()),
+       "state-8000000001.json")
+    T.STATE.update(lanes={}, practice={})
+    T.load_state()
+    eq("đọc lại được state", T.STATE["lanes"]["docs"]["d0c8ff8801c23b47"]["pages"], 3)
+    eq("bài đã xong thì không thử lại", T.should_try("docs", "d0c8ff8801c23b47"), False)
+    eq("bài chưa làm thì thử", T.should_try("docs", "khong-co"), True)
+
+
+def test_done_pages():
+    print("done_pages (đọc tiến độ từ server)")
+    det = {"progressions": [{"page": 1}, {"page": 2}, {"page": "3"}, {"page": None}, "rac"]}
+    eq("gộp số trang", T.done_pages(det), {1, 2, 3})
+    eq("không có progressions", T.done_pages({}), set())
+    eq("không hiểu định dạng -> rỗng", T.done_pages({"progressions": [{"x": 1}]}), set())
+    eq("dạng object (client thật gửi vậy)",
+       T.done_pages({"progressions": {"resourcePage": 12, "totalPage": 30}}), {12})
+    eq("dạng object progress_current",
+       T.done_pages({"progressions": {"progress_current": 7, "progress_total": 20}}), {7})
+
+
+# ------------------------------------------------------------------ 5. http
+
+def test_headers_always_have_referer():
+    print("header bắt buộc")
+    h = T.headers(body=True, tok="abc")
+    check("có Origin", h.get("Origin", "").startswith("https://"))
+    check("Referer kết thúc bằng /app/", h.get("Referer", "").endswith("/app/"),
+          h.get("Referer"))
+    eq("có Authorization", h.get("Authorization"), "Bearer abc")
+    eq("co Content-Type", h.get("Content-Type"), "application/json")
+    eq("không có Authorization khi không có token", "Authorization" in T.headers(), False)
+
+
+def test_http_backoff():
+    print("http tự giảm tốc khi bị chặn")
+    h = T.Http()
+    h.slow = 0.0
+    h.penalize(1.0)
+    eq("tăng độ trễ", h.slow, 1.0)
+    h.penalize(0.0)
+    eq("không giảm khi tăng tiếp", h.slow, 2.0)
+    for _ in range(60):
+        h.relax()
+    eq("nha dan ve 0", round(h.slow, 3), 0.0)
+    h.slow = 0.0
+    h.penalize(99)
+    eq("tran 5s", h.slow, 5.0)
+
+
+# ------------------------------------------------------------------ 6. feed
+
+def test_feed_pagination():
+    print("feed (gộp trang, bỏ trùng)")
+    calls = []
+
+    def fake(path, body=None, method=None):
+        calls.append(path)
+        page = 1 if "page=1&" in path else 2
+        if page == 1:
+            return 200, {"data": {"data": [
+                {"resources": [{"resource_id": "a"}, {"resource_id": "b"}]},
+                {"resources": [{"resource_id": "b"}]}],
+                "pagination": {"totalPages": 2}}}
+        return 200, {"data": {"data": [{"resources": [{"resource_id": "c"}]}],
+                              "pagination": {"totalPages": 2}}}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    try:
+        ids = [r["resource_id"] for r in T.feed("/home/tailieu/get-all")]
+    finally:
+        T.HTTP.call = real
+    eq("gộp đủ 2 trang, bỏ trùng", ids, ["a", "b", "c"])
+    eq("đúng 2 lần gọi", len(calls), 2)
+
+
+def test_feed_stops_on_empty():
+    print("feed dừng khi hết dữ liệu")
+    def fake(path, body=None, method=None):
+        return 200, {"data": {"data": [], "pagination": {"totalPages": 9}}}
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    try:
+        eq("không lặp vô tận", list(T.feed("/home/videos/get-all")), [])
+    finally:
+        T.HTTP.call = real
+
+
+# ------------------------------------------------------------------ 7. job
+
+def test_start_job_validation():
+    print("start_job chặn cấu hình sai")
+    with T.LOCK:
+        T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t"}}
+        T.ACCT["active"] = "8000000001"
+    T.JOB["running"] = False
+    ok, msg = T.start_job({})
+    eq("không chọn làn nào", (ok, msg), (False, "Chọn ít nhất 1 mục"))
+    ok, msg = T.start_job({"khong-ton-tai": 5})
+    eq("làn là không hợp lệ", ok, False)
+    T.JOB["running"] = True
+    ok, msg = T.start_job({"docs": 1})
+    eq("chặn chạy chồng", (ok, msg), (False, "Đang chạy"))
+    T.JOB["running"] = False
+
+
+def test_doc_resume_from_server():
+    print("đọc tiếp từ trang server báo đã đọc")
+    calls = []
+
+    def fake(path, body=None, method=None):
+        calls.append((path, body))
+        if path == "/resources/done-reading":
+            return 422, {"message": "Bạn xem quá nhanh"}
+        return 200, {"data": {"member_numdiamond": 0, "member_numpoint": 0}}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    T.PROFILE["t"] = 0.0
+    T.STATE["learned"] = {}
+    try:
+        T.one_doc("docs", 1, {"rid": "dang-do", "pages": 10, "from": 7, "title": "t"})
+    finally:
+        T.HTTP.call = real
+    pages = [b.get("page") for p, b in calls if p == "/resources/progression"]
+    eq("chỉ đọc từ trang 8", pages, [8, 9, 10])
+
+
+def test_doc_404_never_retries():
+    print("đọc: 404 -> ghi lại, không thử lại vô ích")
+    calls = []
+
+    def fake(path, body=None, method=None):
+        calls.append(path)
+        if path == "/resources/done-reading":
+            return 404, {"message": "Tài nguyên không tồn tại."}
+        return 200, {"data": {"member_numdiamond": 0, "member_numpoint": 0}}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    T.PROFILE["t"] = 0.0
+    try:
+        T.one_doc("docs", 1, {"rid": "chet-1", "pages": 3, "from": 3, "title": "t"})
+    finally:
+        T.HTTP.call = real
+    rec = T.STATE["lanes"]["docs"]["chet-1"]
+    eq("ghi lại là thất bại", rec["ok"], False)
+    eq("không còn pending", bool(rec.get("pending")), False)
+    eq("lần sau bỏ qua", T.should_try("docs", "chet-1"), False)
+
+
+def test_doc_422_then_success():
+    print("đọc: 422 -> chờ lâu hơn rồi thử lại, vẫn tính được điểm")
+    calls = []
+    state = {"done": 0}
+
+    def fake(path, body=None, method=None):
+        calls.append(path)
+        if path == "/resources/done-reading":
+            state["done"] += 1
+            return 422, {"message": "Bạn xem quá nhanh không được tính điểm"}
+        if path == "/my/profile":
+            return 200, {"data": {"member_numdiamond": 10 if state["done"] >= 2 else 0,
+                                  "member_numpoint": 0}}
+        return 200, {"success": True}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    T.PROFILE["t"] = 0.0
+    _reset_learned()
+    try:
+        T.one_doc("docs", 1, {"rid": "song-1", "pages": 2, "from": 0, "title": "t", "rtype": 5})
+    finally:
+        T.HTTP.call = real
+    eq("tick đủ 2 trang", calls.count("/resources/progression"), 2)
+    rec = T.STATE["lanes"]["docs"]["song-1"]
+    eq("cuối cùng vẫn ok", rec["ok"], True)
+    check("học được cần chờ lâu hơn", T.learned() > 1.0, T.learned())
+
+
+def test_doc_pending_after_all_tries():
+    print("đọc: hết lượt thử -> đánh dấu pending để lần sau làm tiếp")
+
+    def fake(path, body=None, method=None):
+        if path == "/resources/done-reading":
+            return 422, {"message": "Bạn xem quá nhanh không được tính điểm"}
+        if path == "/my/profile":
+            return 200, {"data": {"member_numdiamond": 0, "member_numpoint": 0}}
+        return 200, {"success": True}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    T.PROFILE["t"] = 0.0
+    T.STATE["learned"] = {}
+    try:
+        T.one_doc("docs", 1, {"rid": "treo-1", "pages": 1, "from": 1, "title": "t"})
+    finally:
+        T.HTTP.call = real
+    rec = T.STATE["lanes"]["docs"]["treo-1"]
+    eq("chưa tính được", rec["ok"], False)
+    eq("con pending", bool(rec.get("pending")), True)
+    eq("lần sau thử lại", T.should_try("docs", "treo-1"), True)
+
+
+def test_progression_body_matches_client():
+    print("progression: đúng 2 trường như client thật (dò từ bundle)")
+    b = T.progression_body("rid1", 3, 10, 5)
+    eq("chỉ 2 trường", sorted(b), ["page", "resource_id"])
+    eq("page đúng", b["page"], 3)
+
+
+def test_should_try_force():
+    print("FORCE=1 phải cày lại dù bài đã xong")
+    real = T.FORCE
+    T.mark_done("docs", "xong-roi", True)
+    try:
+        eq("bình thường: bỏ qua", T.should_try("docs", "xong-roi"), False)
+        T.FORCE = True
+        eq("FORCE: thử lại hết", T.should_try("docs", "xong-roi"), True)
+    finally:
+        T.FORCE = real
+
+
+def test_ok_or_pending():
+    print("lỗi tạm thời -> pending, xong thật -> không")
+    eq("200 + có điểm", T.ok_or_pending(200, {"earnt": True}, 5), (True, False))
+    eq("200 + không điểm, không lỗi -> không pending", T.ok_or_pending(200, {}, 0), (False, False))
+    eq("422 -> pending", T.ok_or_pending(422, {}, 0), (False, True))
+    eq("500 -> pending", T.ok_or_pending(500, {}, 0), (False, True))
+    eq("0 (rớt mạng) -> pending", T.ok_or_pending(0, {}, 0), (False, True))
+
+
+def test_credit_call_uses_lock():
+    print("đo điểm phải khoá thật sự (profile-call-profile không xen thread khác)")
+    events = []
+
+    def fake(p, b=None, method=None):
+        events.append((threading.current_thread().name, "profile" if p == "/my/profile" else "call"))
+        time.sleep(0.01)
+        if p == "/my/profile":
+            return 200, {"data": {"member_numdiamond": 0, "member_numpoint": 0}}
+        return 200, {"data": {"earnt": True}}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    T.PROFILE["t"] = 0.0
+    try:
+        out = []
+        threads = [threading.Thread(target=lambda: out.append(
+            T.credit_call("/videos/done-watch", {"video_id": "v"}))) for _ in range(4)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+    finally:
+        T.HTTP.call = real
+    eq("mọi thread đều đo được", len(out), 4)
+    chunks = [events[i:i + 3] for i in range(0, len(events), 3)]
+    eq("mỗi lần đo gồm đúng 3 lượt gọi", [len(c) for c in chunks], [3] * 4)
+    check("không thread khác xen vào giữa",
+          all(len({t for t, _ in c}) == 1 for c in chunks), chunks)
+    check("thứ tự profile -> call -> profile",
+          all([k for _, k in c] == ["profile", "call", "profile"] for c in chunks), chunks)
+
+
+def test_prog_done_not_false_positive():
+    print("prog_done: không được coi clip xem dở là đã xem (mất điểm)")
+    eq("0/1 -> chưa xong", T.prog_done({"progressions": {"progress_current": 0, "progress_total": 1}}), False)
+    eq("9/10 -> chưa xong", T.prog_done({"progressions": {"progress_current": 9, "progress_total": 10}}), False)
+    eq("10/10 -> xong", T.prog_done({"progressions": {"progress_current": 10, "progress_total": 10}}), True)
+    eq("percentage 100 (số) -> xong", T.prog_done({"progressions": {"progress_percentage": 100}}), True)
+    eq("percentage 100.0 -> xong", T.prog_done({"progressions": {"progress_percentage": 100.0}}), True)
+    eq("percentage '99' -> chưa", T.prog_done({"progressions": {"progress_percentage": "99"}}), False)
+    eq("list cũ -> chưa", T.prog_done({"progressions": [{"page": 1}]}), False)
+    eq("không có gì -> chưa", T.prog_done({}), False)
+
+
+def test_feed_khong_cat_thieu_trang():
+    print("feed: không được dừng sớm theo limit (làn tự lọc rồi mới break)")
+    pages = []
+
+    def fake(path, body=None, method=None):
+        pages.append(path)
+        n = len(pages)
+        return 200, {"data": {"data": [{"resources": [{"resource_id": "p%d-%d" % (n, i)} for i in range(3)]}],
+                              "pagination": {"totalPages": 3}}}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    try:
+        out = list(T.feed("/home/tailieu/get-all"))
+    finally:
+        T.HTTP.call = real
+    eq("lấy đủ 3 trang", len(pages), 3)
+    eq("đủ 9 resource", len(out), 9)
+
+
+def test_school_view_is_honest():
+    print("school_view: chỉ đọc, trả lời trung thực")
+    calls = []
+
+    def fake(path, body=None, method=None):
+        calls.append((path, body))
+        if "get-stats" in path:
+            return 200, {"data": {"count": 13469}}
+        return 200, {"data": {"data": []}}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    try:
+        out = T.school_view()
+    finally:
+        T.HTTP.call = real
+    check("có ghi chú nói rõ không có API theo khối", "khối" in out["ghi_chu"])
+    eq("đếm tài nguyên", out["tai_nguyen"]["count"], 13469)
+    eq("tiết đọc rỗng", out["tiet_doc_thu_vien"]["so_tiet"], 0)
+    check("chỉ GET, không gửi body", all(b is None for _, b in calls), calls)
+
+
+def test_progress_by_grade():
+    print("tiến độ theo khối")
+    with T.LOCK:
+        T.ACCT["accounts"] = {
+            "A1": {"code": "A1", "grade": 9, "name": "K9"},
+            "A2": {"code": "A2", "grade": 9, "name": "K9b"},
+            "A3": {"code": "A3", "name": ""},
+        }
+        T.ACCT["active"] = "A1"
+    for code, ok, dd in (("A1", True, 10), ("A2", False, 5), ("A3", True, 1)):
+        with open(os.path.join(T.DATA, "state-%s.json" % code), "w") as f:
+            json.dump({"lanes": {"docs": {"r1": {"ok": ok, "diamond": dd}}}}, f)
+    out = T.progress()
+    eq("gộp theo khối", sorted(out), ["Khối 9", "Khối ?"])
+    eq("khối 9 có 2 tài khoản", len(out["Khối 9"]["tai_khoan"]), 2)
+    eq("cộng dồn 💎 cả khối", out["Khối 9"]["diamond"], 15)
+    eq("cộng dồn số bài xong", out["Khối 9"]["lanes"]["docs"]["xong"], 1)
+    eq("tài khoản không rõ khối", out["Khối ?"]["diamond"], 1)
+
+
+def test_state_of_reads_other_account():
+    print("state_of: đọc tiến độ tài khoản khác")
+    with open(os.path.join(T.DATA, "state-ZZ.json"), "w") as f:
+        json.dump({"lanes": {"videos": {"v1": {"ok": True}}}}, f)
+    eq("đọc được", sorted(T.state_of("ZZ")), ["videos"])
+    eq("tài khoản chưa có -> rỗng", T.state_of("khong-ton-tai"), {})
+
+
+def test_assignments_never_submits():
+    print("assignments chỉ đọc")
+    methods = []
+
+    def fake(path, body=None, method=None):
+        methods.append((path, body, method))
+        return 200, {"data": {"data": []}}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    try:
+        out = T.assignments()
+    finally:
+        T.HTTP.call = real
+    check("trả về 4 nhóm", len(out) == 4, out.keys())
+    check("không gửi body nào (chỉ GET)",
+          all(b is None for _, b, _ in methods), methods)
+    check("chỉ gọi endpoint read-only",
+          all(p.startswith("/lms/course/student/") for p, _, _ in methods), methods)
+
+
+# ------------------------------------------------------------------ 8. ui
+
+def test_page_placeholder_and_no_secret():
+    print("trang web")
+    html = (T.PAGE.replace("__LANES__", json.dumps(T.ORDER))
+                  .replace("__LABELS__", json.dumps(T.LANES, ensure_ascii=False))
+                  .replace("__VER__", T.VERSION))
+    check("hết placeholder", "__LANES__" not in html and "__LABELS__" not in html)
+    check("có nút bắt đầu", 'id="start"' in html)
+    check("co canh bao worker cao", "16 worker" in html)
+    check("có ghi chú không tự nộp bài", "không tự nộp" in html)
+
+    check("không nhúng bí mật", "password" not in html.lower() or "type=\"password\"" in html)
+
+
+def test_status_shape():
+    print("status trả đủ trường cho UI")
+    def fake(path, body=None, method=None):
+        return 200, {"data": {"member_numdiamond": 10, "member_numpoint": 5,
+                              "member_code": "8000000001", "member_fullname": "K",
+                              "doc_watch": 1, "video_watch": 2,
+                              "school_code": "thcs-myan.thuthua"}}
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    T.PROFILE["t"] = 0.0
+    try:
+        s = T.status()
+    finally:
+        T.HTTP.call = real
+    for k in ("diamond", "point", "doc_watch", "video_watch", "running", "lane",
+              "done", "total", "gain", "log", "accounts"):
+        check("có trường %s" % k, k in s)
+    eq("diamond đọc đúng", s["diamond"], 10)
+
+
+def test_api_guard():
+    print("chặn /api từ máy khác + CSRF")
+    import http.client
+    from http.server import ThreadingHTTPServer
+    eq("máy này GET được", T.api_block_reason("127.0.0.1", None), "")
+    check("máy khác bị chặn", T.api_block_reason("192.168.1.5", None) != "")
+    eq("POST JSON được", T.api_block_reason("127.0.0.1", "application/json", True), "")
+    eq("POST JSON+charset được",
+       T.api_block_reason("127.0.0.1", "application/json; charset=utf-8", True), "")
+    check("POST text/plain bị chặn",
+          T.api_block_reason("127.0.0.1", "text/plain", True) != "")
+    check("POST không content-type bị chặn",
+          T.api_block_reason("127.0.0.1", None, True) != "")
+    os.environ["DLIB_ALLOW_REMOTE"] = "1"
+    try:
+        eq("mở LAN khi có cờ", T.api_block_reason("192.168.1.5", None), "")
+    finally:
+        os.environ.pop("DLIB_ALLOW_REMOTE", None)
+    # đấu dây thật: server thật trên loopback
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+        c.request("POST", "/api/stop", body="x=1",
+                  headers={"Content-Type": "application/x-www-form-urlencoded"})
+        eq("form POST bị 403", c.getresponse().status, 403)
+        c.request("POST", "/api/stop", body="{}",
+                  headers={"Content-Type": "application/json"})
+        r = c.getresponse()
+        eq("JSON POST được 200", r.status, 200)
+        c.close()
+        T.STOP.clear()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_bind_server_next_port():
+    print("port bận thì nhảy port khác")
+    from http.server import ThreadingHTTPServer
+    blocker = ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+    try:
+        srv = T.bind_server("127.0.0.1", blocker.server_port, tries=3)
+        try:
+            eq("nhảy sang port kế tiếp", srv.server_port, blocker.server_port + 1)
+        finally:
+            srv.server_close()
+    finally:
+        blocker.server_close()
+    srv = T.bind_server("127.0.0.1", 0)
+    try:
+        check("port 0 vẫn chạy", srv.server_port > 0)
+    finally:
+        srv.server_close()
+
+
+def test_settle_giam_dan():
+    print("settle: hệ số chờ giảm dần sau mỗi lần ăn điểm, không xuống dưới 1")
+    with T.LOCK:
+        T.STATE.setdefault("learned", {})["doc_mult"] = 8.0
+    for _ in range(20):
+        T.settle()
+    check("từ 8× về gần 1× sau 20 lần", T.learned() < 1.1, T.learned())
+    for _ in range(5):
+        T.settle()
+    eq("không xuống dưới 1", T.learned(), 1.0)
+    check("bounce vẫn tăng lại được", (T.bounce(2.0), T.learned())[1] > 1.0, T.learned())
+
+
+def test_lab_da_earn_khong_ghi_ok():
+    print("lab đã earn: không đếm là ok và không thử lại")
+    real = (T.detail, T.HTTP.call, T.credit_call)
+    T.detail = lambda rid, path="/resources/get/": {"labs": [{"lab_id": 11}, {"lab_id": 12}]}
+    T.HTTP.call = lambda path, body=None, method=None: (
+        200, {"data": {"is_earn": 1, "lab_id": 11}})
+    T.credit_call = lambda path, body=None: (200, {}, 0, 0)
+    try:
+        T.one_lab("labs", {"rid": "lab-a", "title": "t"})
+    finally:
+        T.detail, T.HTTP.call, T.credit_call = real
+    rec = T.STATE["lanes"]["labs"]["lab-a"]
+    eq("không đếm là xong", rec["ok"], False)
+    eq("ghi rõ lý do", rec.get("skipped"), "đã-earn")
+    eq("không thử lại", T.should_try("labs", "lab-a"), False)
+
+
+def test_lab_co_diem_thi_ok():
+    print("lab ăn được điểm: ghi ok + số 💎")
+    real = (T.detail, T.HTTP.call, T.credit_call)
+    T.detail = lambda rid, path="/resources/get/": {"labs": [{"lab_id": 21}]}
+    T.HTTP.call = lambda path, body=None, method=None: (
+        200, {"data": {"is_earn": 0, "time": 0, "lab_id": 21}})
+    T.credit_call = lambda path, body=None: (200, {}, 10, 5)
+    try:
+        T.one_lab("sims", {"rid": "lab-b", "title": "t"})
+    finally:
+        T.detail, T.HTTP.call, T.credit_call = real
+    rec = T.STATE["lanes"]["sims"]["lab-b"]
+    eq("ok", rec["ok"], True)
+    eq("diamond", rec["diamond"], 10)
+
+
+def test_diem_de_ngau_nhien():
+    print("điểm đề: chọn số câu đúng theo ngưỡng, không bao giờ dưới ngưỡng dưới")
+    r = random.Random(7)
+    ks = {T.pick_correct(15, 9, 10, r) for _ in range(300)}
+    eq("đề 15 câu, 9-10 -> 14 hoặc 15", sorted(ks), [14, 15])
+    ks = {T.pick_correct(20, 9, 9.5, r) for _ in range(300)}
+    eq("đề 20 câu, 9-9.5 -> 18 hoặc 19", sorted(ks), [18, 19])
+    eq("ngưỡng 10-10 -> đúng hết", {T.pick_correct(15, 10, 10, r)}, {15})
+    eq("ngưỡng 0-10 không bao giờ 0 câu", {T.pick_correct(10, 0, 10, r) for _ in range(300)} >= {1}, True)
+    bad = [(n, k) for n in (3, 10, 15, 40)
+           for k in (T.pick_correct(n, 7, 10, r) for _ in range(100))
+           if 10.0 * k / n < 7 - 1e-9]
+    eq("mọi lần chọn đều >= 7 điểm", bad, [])
+    eq("ngưỡng rác -> 9-10", T.parse_score("abc", "x"), (9.0, 10.0))
+    eq("đảo ngược tự swap", T.parse_score(10, 9), (9.0, 10.0))
+    eq("kẹp về 0-10", T.parse_score(-5, 99), (0.0, 10.0))
+
+
+def _de_mau():
+    def q(qt):
+        return {"quest_type": qt, "answers": [
+            {"answer_no": i, "answer_name": "n%d" % i, "answer_iscorrect": i == 0}
+            for i in range(4)]}
+    return {"questions": [q(0), q(2), q(4), q(7), q(8), q(9)]}
+
+
+def test_nop_de_co_cau_sai():
+    print("nộp đề có câu sai: đúng số câu, sai vẫn đúng kiểu dữ liệu")
+    ref = T.build_answers(_de_mau(), keep=1.0)
+    eq("keep=1.0 giữ nguyên hành vi cũ", [q["answer_value"] for q in ref["questions"]],
+       [0, 0, ["n0"], "n0", "n0", [True, False, False, False]])
+    out = T.build_answers(_de_mau(), keep=0.5, rng=random.Random(3))
+    right = sum(1 for a, b in zip(ref["questions"], out["questions"])
+                if a["answer_value"] == b["answer_value"])
+    eq("đúng 3/6 câu", right, 3)
+    for q in out["questions"]:
+        if q["quest_type"] == 9:
+            eq("type 9 giữ đúng độ dài mảng", len(q["answer_value"]), 4)
+        elif q["quest_type"] in (4, 5, 6):
+            check("type 4 vẫn là list tên", isinstance(q["answer_value"], list))
+    eq("không có đáp án đúng nào bị bỏ trống", len(out["questions"]), 6)
+
+
+def test_feed_lazy():
+    print("feed: là generator, đủ mục thì không tải trang sau")
+    calls = []
+
+    def fake(path, body=None, method=None):
+        calls.append(path)
+        return 200, {"data": {"data": [{"resources": [{"resource_id": "x%d" % i}
+                                                     for i in range(5)]}],
+                              "pagination": {"totalPages": 99}}}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    try:
+        first = [next(T.feed("/home/tailieu/get-all"))["resource_id"] for _ in range(1)]
+        eq("chỉ 1 request cho 1 mục", len(calls), 1)
+        eq("lấy đúng mục đầu", first, ["x0"])
+        gen = T.feed("/home/tailieu/get-all")
+        next(gen)
+    finally:
+        T.HTTP.call = real
+
+
+def test_practice_mot_profile_moi_lan():
+    print("practice: mỗi lần nộp chỉ 1 profile (không phải 2)")
+    calls = []
+    state = {"d": 0}
+
+    def fake(path, body=None, method=None):
+        calls.append(path)
+        if path == "/practice-test/submit":
+            state["d"] += 20
+            return 200, {"data": {"earnt": True}}
+        if path == "/my/profile":
+            return 200, {"data": {"member_numdiamond": state["d"], "member_numpoint": 0}}
+        return 200, {"data": {}}
+
+    real = (T.HTTP.call, T.build_answers, T.find_practice, T.STATE)
+    T.HTTP.call = fake
+    T.build_answers = lambda data, keep=1.0, rng=None: {"questions": [{}]}
+    T.find_practice = lambda: ("p1", "r1")
+    T.STATE = {"lanes": {}, "practice": {}, "learned": {}, "updated": 0}
+    T.PROFILE["t"] = 0.0
+    try:
+        T.lane_practice(2)
+    finally:
+        T.HTTP.call, T.build_answers, T.find_practice, T.STATE = real
+    eq("2 lần nộp", calls.count("/practice-test/submit"), 2)
+    eq("1 lần profile đầu + 1 mỗi lần nộp = 3", calls.count("/my/profile"), 3)
+
+
+def main():
+    print("selfcheck dlib_tool v%s — du lieu tam: %s" % (T.VERSION, T.DATA))
+    for fn in (test_build_answers, test_build_answers_fail, test_clamp_workers, test_mask,
+               test_secrets_never_leak, test_state_atomic_and_permission, test_done_pages,
+               test_headers_always_have_referer, test_http_backoff, test_feed_pagination,
+               test_feed_stops_on_empty, test_start_job_validation,
+               test_build_answers_all_quest_types,
+               test_doc_resume_from_server,
+               test_should_try_force, test_ok_or_pending, test_credit_call_uses_lock,
+               test_doc_404_never_retries, test_doc_422_then_success,
+               test_doc_pending_after_all_tries, test_progression_body_matches_client,
+               test_prog_done_not_false_positive,
+               test_feed_khong_cat_thieu_trang,
+               test_school_view_is_honest,
+               test_progress_by_grade, test_state_of_reads_other_account,
+               test_assignments_never_submits, test_page_placeholder_and_no_secret,
+               test_status_shape, test_api_guard, test_bind_server_next_port,
+               test_settle_giam_dan, test_lab_da_earn_khong_ghi_ok,
+               test_lab_co_diem_thi_ok, test_diem_de_ngau_nhien,
+               test_nop_de_co_cau_sai, test_feed_lazy,
+               test_practice_mot_profile_moi_lan):
+        fn()
+    print()
+    if FAILED:
+        print("THẤT BẠI %d: %s" % (len(FAILED), ", ".join(FAILED)))
+        return 1
+    print("TẤT CẢ ĐỀU ĐẠT")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
