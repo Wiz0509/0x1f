@@ -18,6 +18,7 @@ import json
 import math
 import os
 import random
+import socket
 import stat
 import sys
 import threading
@@ -1372,9 +1373,22 @@ def api_block_reason(ip, ctype, post=False):
     return ""
 
 
+def port_free(host, port):
+    """Windows cho 2 socket cùng bind 1 port (SO_REUSEADDR), nên phải thử nối trước."""
+    s = socket.socket()
+    s.settimeout(0.2)
+    try:
+        return s.connect_ex((host, port)) != 0
+    finally:
+        s.close()
+
+
 def bind_server(host, port, tries=20):
     """Port đang bị chiếm (dev server cũ chưa tắt) thì tự nhảy sang port kế tiếp."""
     for p in range(port, port + tries):
+        if not port_free(host, p):
+            log("port %d đang bận, thử %d" % (p, p + 1))
+            continue
         try:
             return ThreadingHTTPServer((host, p), Handler)
         except OSError:

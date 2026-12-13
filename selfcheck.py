@@ -601,6 +601,9 @@ def test_bind_server_next_port():
     print("port bận thì nhảy port khác")
     from http.server import ThreadingHTTPServer
     blocker = ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+    threading.Thread(target=blocker.serve_forever, daemon=True).start()
+    check("phát hiện port đang bận", T.port_free("127.0.0.1", blocker.server_port) is False)
+    blocker.shutdown()
     try:
         srv = T.bind_server("127.0.0.1", blocker.server_port, tries=3)
         try:
