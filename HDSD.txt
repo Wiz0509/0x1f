@@ -1,4 +1,4 @@
-HƯỚNG DẪN SỬ DỤNG — DLib K12 tool (bản Windows, không cần cài Python)
+﻿HƯỚNG DẪN SỬ DỤNG — DLib K12 tool (bản Windows, không cần cài Python)
 =====================================================================
 
 Bản này đã kèm Python 3.12 trong thư mục python\.
