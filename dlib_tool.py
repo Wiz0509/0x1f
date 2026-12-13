@@ -14,10 +14,12 @@ Origin/Referer -> mọi request đều gửi kèm. Không bao giờ ghi token/m�
 vào log.
 """
 import argparse
+import glob
 import json
 import math
 import os
 import random
+import re
 import socket
 import stat
 import sys
@@ -266,7 +268,9 @@ def reauth():
 
 
 def profile(force=False):
-    """(diamond, point, doc_watch, video_watch, info). Cache 2s cho nhẹ server."""
+    """(diamond, point, doc_watch, video_watch, info). Cache 5s cho nhẹ server."""
+    if not current():
+        return PROFILE["v"]          # chưa đăng nhập: đừng bắn request vô ích lên trường
     with LOCK:
         if not force and time.time() - PROFILE["t"] < 5:
             return PROFILE["v"]
@@ -300,6 +304,7 @@ STATE = {"lanes": {}, "practice": {}, "updated": 0}
 
 def state_file(code=None):
     code = code or current().get("code") or "default"
+    code = re.sub(r"[^0-9A-Za-z_.-]", "_", str(code))   # chặn ../ trong mã tài khoản
     return os.path.join(DATA, "state-%s.json" % code)
 
 
@@ -335,10 +340,10 @@ def save_state(force=False):
             json.dump(STATE, f, ensure_ascii=False)
         try:
             os.replace(tmp, path)
-        except OSError:                 # Termux /sdcard (FUSE) không rename được
-            with open(path, "w") as f:
-                json.dump(STATE, f, ensure_ascii=False)
+        except OSError:                 # Termux /sdcard (FUSE) / AV Windows giữ file
             try:
+                with open(path, "w") as f:
+                    json.dump(STATE, f, ensure_ascii=False)
                 os.remove(tmp)
             except OSError:
                 pass
@@ -533,11 +538,6 @@ def mark_result(lane, key, s, d, dd, dp, **extra):
     else:
         mark_attempt(lane, key, False, status=s, diamond=dd, point=dp, **extra)
 
-
-def ok_or_pending(s, data, dd):
-    """Xong thật hay mới lỗi tạm thời? Lỗi mạng/5xx => pending (để lần sau làm tiếp)."""
-    earnt = bool(data.get("earnt")) if isinstance(data, dict) else False
-    return (dd > 0 or earnt, s not in (200, 201))
 
 
 def lane_docs(limit, rtype=1):
@@ -1073,9 +1073,7 @@ CFG = {"lanes": {}, "minutes": 0, "diamond": 0, "points": 0, "workers": DEFAULT_
 
 
 def env_score():
-    """DLIB_TEST_SCORE="9-10" (he 10)."""
-    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
-        return
+    """DLIB_TEST_SCORE="9-10" (hệ 10)."""
     a = (os.environ.get("DLIB_TEST_SCORE") or "9-10").replace(",", "-").split("-")
     return parse_score(a[0], a[1] if len(a) > 1 else a[0])
 
@@ -1085,7 +1083,8 @@ def watch_budget():
     if not (deadline or CFG["diamond"] or CFG["points"]):
         return                       # không có ngưỡng thì khỏi poll profile
     while JOB["running"] and not STOP.is_set():
-        STOP.wait(10)
+        left = 10 if not deadline else max(0.05, min(10, deadline - time.time()))
+        STOP.wait(left)
         if deadline and time.time() >= deadline:
             JOB["reason"] = "hết thời gian"
             STOP.set()
@@ -1218,13 +1217,14 @@ th{color:var(--mut);font-weight:500;font-size:11px;text-transform:uppercase}
   <div><span>Đã đọc</span><b id="w">–</b></div>
   <div><span>Đã xem</span><b id="vw">–</b></div>
  </div>
- <div class="row"><select id="acct" style="flex:1"></select>
-  <button id="use">Dùng</button><button id="del">Xoá</button></div>
+ <div class="row"><select id="acct" aria-label="Tài khoản đã lưu" style="flex:1"></select>
+  <button id="use">Dùng</button><button id="del">Xoá</button>
+   <button id="wipe" title="Xoá tài khoản + toàn bộ tiến độ trên máy này">Xoá hết</button></div>
  <div class="grid" style="margin-top:8px">
-  <input id="code" placeholder="Mã học sinh" autocomplete="username">
-  <input id="pw" type="password" placeholder="Mật khẩu" autocomplete="current-password">
+  <input aria-label="Mã học sinh" id="code" placeholder="Mã học sinh" autocomplete="username">
+  <input aria-label="Mật khẩu" id="pw" type="password" placeholder="Mật khẩu" autocomplete="current-password">
  </div>
- <div class="row" style="margin-top:8px"><input id="school_code" placeholder="school_code (để trống nếu không rõ)" style="flex:1">
+ <div class="row" style="margin-top:8px"><input aria-label="Mã trường" id="school_code" placeholder="school_code (để trống nếu không rõ)" style="flex:1">
   <button id="login" class="primary">Thêm / đăng nhập</button></div>
  <div class="msg" id="lmsg"></div>
 </div>
@@ -1232,14 +1232,14 @@ th{color:var(--mut);font-weight:500;font-size:11px;text-transform:uppercase}
 <div class="card"><h2>Chọn việc</h2>
  <div class="lanes" id="lanes"></div>
  <div class="grid" style="margin-top:10px">
-  <div><label class="mut">Worker (1–96)</label><input id="workers" type="number" min="1" max="96" value="4"></div>
-  <div><label class="mut">Số mục mỗi làn (0 = hết)</label><input id="limit" type="number" min="0" value="0"></div>
-  <div><label class="mut">Phút tối đa (0 = không)</label><input id="minutes" type="number" min="0" value="0"></div>
-  <div><label class="mut">Dừng khi +💎</label><input id="diamond" type="number" min="0" value="0"></div>
-  <div><label class="mut">Dừng khi +point</label><input id="points" type="number" min="0" value="0"></div>
+  <div><label class="mut">Worker (1–96)</label><input aria-label="Số worker" id="workers" type="number" min="1" max="96" value="4"></div>
+  <div><label class="mut">Số mục mỗi làn (0 = hết)</label><input aria-label="Số mục mỗi làn" id="limit" type="number" min="0" value="0"></div>
+  <div><label class="mut">Phút tối đa (0 = không)</label><input aria-label="Số phút tối đa" id="minutes" type="number" min="0" value="0"></div>
+  <div><label class="mut">Dừng khi +💎</label><input aria-label="Dừng khi đủ kim cương" id="diamond" type="number" min="0" value="0"></div>
+  <div><label class="mut">Dừng khi +point</label><input aria-label="Dừng khi đủ point" id="points" type="number" min="0" value="0"></div>
   <div><label class="mut">Điểm đề (hệ 10): từ–đến</label>
-   <div class="row"><input id="slo" type="number" min="0" max="10" step="0.25" value="9" style="flex:1;width:auto;min-width:0">
-   <input id="shi" type="number" min="0" max="10" step="0.25" value="10" style="flex:1;width:auto;min-width:0"></div></div>
+   <div class="row"><input aria-label="Điểm đề thấp nhất" id="slo" type="number" min="0" max="10" step="0.25" value="9" style="flex:1;width:auto;min-width:0">
+   <input aria-label="Điểm đề cao nhất" id="shi" type="number" min="0" max="10" step="0.25" value="10" style="flex:1;width:auto;min-width:0"></div></div>
  </div>
  <div class="row" style="margin-top:10px"><button id="start" class="primary">Bắt đầu</button>
   <button id="stop">Dừng</button></div>
@@ -1271,18 +1271,18 @@ const LANES=__LANES__;
 const LB=__LABELS__;
 Object.entries(LB).forEach(([k,v])=>{
  const d=document.createElement('div');d.className='lane';
- d.innerHTML='<input type="checkbox" id="u_'+k+'"'+((k!=='practice'&&k!=='games')?' checked':'')+
+ d.innerHTML='<input type="checkbox" aria-label="'+esc(v)+'" id="u_'+k+'"'+((k!=='practice'&&k!=='games')?' checked':'')+
   '><span class="nm">'+v+'</span><input type="number" id="l_'+k+'" min="0" value="0" title="0 = hết">';
  $('lanes').append(d);
 });
 let last='';
 async function j(u,b){const r=await fetch(u,{method:b?'POST':'GET',headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});return r.json()}
-function esc(s){return String(s==null?'':s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function tick(){
  try{const s=await j('/api/status');
   $('d').textContent=s.diamond;$('p').textContent=s.point;$('w').textContent=s.doc_watch;$('vw').textContent=s.video_watch;
   $('who').textContent=s.code?(s.name+' · '+s.code+(s.school?' · '+s.school:'')):'chưa có tài khoản';
-  $('start').disabled=s.running||s.stopping;$('stop').disabled=!s.running||s.stopping;
+  $('start').disabled=s.running||s.stopping||!s.code;$('stop').disabled=!s.running||s.stopping;
   let st=s.stopping?'đang dừng…':(s.running?('đang chạy · '+(s.lane||'…')+' · '+s.elapsed+'s'):(s.reason?('xong · '+s.reason):'idle'));
   if(s.running&&s.total)st+=' · '+s.done+'/'+s.total;
   $('stat').textContent=st;
@@ -1296,14 +1296,16 @@ async function tick(){
 }
 $('workers').oninput=()=>{$('warn').textContent=(+$('workers').value>16)?'Trên 16 worker dễ bị server chặn (429) và dễ bị gắn cờ.':'';
  $('warn').className='mut '+(+$('workers').value>16?'bad':'')};
-setInterval(tick,1500);
+setInterval(()=>{if(!document.hidden)tick()},1500);
 $('login').onclick=async()=>{$('lmsg').textContent='đang đăng nhập…';
  const r=await j('/api/login',{code:$('code').value,password:$('pw').value,school:$('school_code').value});
  $('lmsg').textContent=r.ok?'Đã thêm tài khoản':'Lỗi: '+(r.error||'không rõ');
  $('lmsg').className='msg '+(r.ok?'ok':'');if(r.ok)$('pw').value='';tick()};
 $('use').onclick=async()=>{await j('/api/use',{code:$('acct').value});tick()};
-$('del').onclick=async()=>{if(!confirm('Xoá tài khoản '+$('acct').value+' khỏi máy này?'))return;
+$('del').onclick=async()=>{if(!confirm('Xoá tài khoản '+$('acct').value+' và tiến độ của nó khỏi máy này?'))return;
  await j('/api/use',{code:$('acct').value,remove:true});tick()};
+$('wipe').onclick=async()=>{if(!confirm('Xoá TẤT CẢ tài khoản và tiến độ trên máy này?'))return;
+ await j('/api/wipe',{});tick()};
 $('start').onclick=async()=>{
  const lanes={},lim=+$('limit').value||0;
  LANES.forEach(k=>{if($('u_'+k).checked)lanes[k]=$('l_'+k).value?+$('l_'+k).value:lim});
@@ -1521,6 +1523,10 @@ class Handler(BaseHTTPRequestHandler):
                     ACCT["accounts"].pop(code, None)
                     if ACCT["active"] == code:
                         ACCT["active"] = next(iter(ACCT["accounts"]), "")
+                    try:                      # máy chung: đừng để lại lịch sử của em trước
+                        os.remove(state_file(code))
+                    except OSError:
+                        pass
                     msg = "đã xoá"
                 elif code in ACCT["accounts"]:
                     ACCT["active"] = code
@@ -1531,6 +1537,20 @@ class Handler(BaseHTTPRequestHandler):
             load_state()
             profile(True)
             return self._send(200, {"ok": True, "message": msg})
+        if self.path == "/api/wipe":
+            if JOB["running"]:
+                return self._send(200, {"ok": False, "error": "Đang chạy, dừng trước đã"})
+            with LOCK:
+                ACCT["accounts"], ACCT["active"] = {}, ""
+                for f in [ACCOUNTS_FILE] + glob.glob(os.path.join(DATA, "state-*.json")):
+                    try:
+                        os.remove(f)
+                    except OSError:
+                        pass
+                STATE.clear()
+                STATE.update({"lanes": {}, "practice": {}, "learned": {}, "updated": 0})
+            PROFILE.update(t=0.0, v=(0, 0, 0, 0), info={})
+            return self._send(200, {"ok": True})
         if self.path == "/api/start":
             ok, msg = start_job(b.get("lanes"), b.get("minutes"), b.get("diamond"),
                                 b.get("points"), b.get("workers"), b.get("score"))
@@ -1623,6 +1643,7 @@ def cli():
         srv.serve_forever()
     except KeyboardInterrupt:
         STOP.set()
+        save_state(force=True)          # không để mất mục vừa xong
     return 0
 
 

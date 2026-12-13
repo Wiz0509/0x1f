@@ -3,6 +3,7 @@
 
     python3 selfcheck.py          # hoac: python3 dlib_tool.py selftest
 """
+import glob
 import json
 import os
 import random
@@ -379,14 +380,6 @@ def test_should_try_force():
     finally:
         T.FORCE = real
 
-
-def test_ok_or_pending():
-    print("lỗi tạm thời -> pending, xong thật -> không")
-    eq("200 + có điểm", T.ok_or_pending(200, {"earnt": True}, 5), (True, False))
-    eq("200 + không điểm, không lỗi -> không pending", T.ok_or_pending(200, {}, 0), (False, False))
-    eq("422 -> pending", T.ok_or_pending(422, {}, 0), (False, True))
-    eq("500 -> pending", T.ok_or_pending(500, {}, 0), (False, True))
-    eq("0 (rớt mạng) -> pending", T.ok_or_pending(0, {}, 0), (False, True))
 
 
 def test_credit_call_uses_lock():
@@ -854,7 +847,7 @@ def test_dung_khi_da_bam():
         calls.append(path)
         return 200, {"data": {}}
 
-    real = (T.HTTP.call, T.STOP.is_set)
+    real = T.HTTP.call
     T.HTTP.call = fake
     T.STOP.set()
     try:
@@ -881,6 +874,103 @@ def test_earnt_khong_cong_gi():
     eq("lỗi thì còn pending", T.should_try("videos", "v-err"), True)
 
 
+def test_wipe_va_xoa_state():
+    print("xoá tài khoản/xoá hết: không để lại lịch sử trên máy chung")
+    import http.client
+    from http.server import ThreadingHTTPServer
+    with T.LOCK:
+        T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t"}}
+        T.ACCT["active"] = "8000000001"
+    T._save_accounts()
+    with open(T.state_file("8000000001"), "w") as f:
+        json.dump({"lanes": {"docs": {"a": {"ok": True}}}}, f)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+        def post(path, body):
+            c.request("POST", path, body=json.dumps(body),
+                      headers={"Content-Type": "application/json"})
+            return c.getresponse().status
+        eq("xoá 1 tài khoản -> 200", post("/api/use", {"code": "8000000001", "remove": True}), 200)
+        check("state của tài khoản đã bị xoá", not os.path.exists(T.state_file("8000000001")))
+        with T.LOCK:
+            T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t"}}
+            T.ACCT["active"] = "8000000001"
+        T._save_accounts()
+        with open(T.state_file("8000000001"), "w") as f:
+            json.dump({"lanes": {}}, f)
+        eq("xoá hết -> 200", post("/api/wipe", {}), 200)
+        eq("không còn tài khoản", T.ACCT["accounts"], {})
+        check("accounts.json đã xoá", not os.path.exists(T.ACCOUNTS_FILE))
+        eq("không còn state", glob.glob(os.path.join(T.DATA, "state-*.json")), [])
+        c.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_state_file_chan_traversal():
+    print("state_file: mã tài khoản không thoát được thư mục data")
+    p = T.state_file("../../etc/passwd")
+    check("nằm trong DATA", os.path.dirname(p) == T.DATA, p)
+    check("tên file không chứa dấu /", os.sep not in os.path.basename(p), p)
+
+
+def test_profile_khong_co_tai_khoan():
+    print("profile: chưa có tài khoản thì không gọi mạng")
+    calls = []
+    real = T.HTTP.call
+    T.HTTP.call = lambda *a, **k: (calls.append(a), (200, {}))[1]
+    with T.LOCK:
+        acc = T.ACCT
+        T.ACCT = {"accounts": {}, "active": ""}
+    try:
+        T.profile(True)
+    finally:
+        T.ACCT = acc
+        T.HTTP.call = real
+    eq("không request nào", calls, [])
+
+
+def test_reauth_khi_401():
+    print("hết phiên 401 -> tự đăng nhập lại rồi thử tiếp")
+    seq = []
+
+    def raw(path, body=None, tok=None, method=None):
+        seq.append(path)
+        if path == "/my/profile":
+            return (401 if seq.count("/my/profile") == 1 else 200), {"data": {}}, None
+        if path == "/auth/login":
+            return 200, {"data": {"token": {"value": "tok-moi"}}}, None
+        return 200, {}, None
+
+    real_raw, real_acct = T.HTTP.raw, T.ACCT
+    T.HTTP.raw = raw
+    T.ACCT = {"accounts": {"8000000001": {"code": "8000000001", "password": "x",
+                                          "school": "", "token": "cu"}}, "active": "8000000001"}
+    try:
+        s, _ = T.HTTP.call("/my/profile")
+    finally:
+        T.HTTP.raw, T.ACCT = real_raw, real_acct
+    eq("thử lại thành công 200", s, 200)
+    eq("đã gọi login", seq.count("/auth/login"), 1)
+    eq("đã thử profile 2 lần", seq.count("/my/profile"), 2)
+
+
+def test_watch_budget():
+    print("watch_budget: hết phút thì dừng job")
+    T.STOP.clear()
+    T.CFG = {"minutes": 0.02, "diamond": 0, "points": 0}
+    T.JOB["running"] = True
+    t = threading.Thread(target=T.watch_budget)
+    t.start()
+    t.join(3)
+    check("STOP đã bật", T.STOP.is_set())
+    T.STOP.clear()
+    T.JOB["running"] = False
+
+
 def main():
     print("selfcheck dlib_tool v%s — du lieu tam: %s" % (T.VERSION, T.DATA))
     for fn in (test_build_answers, test_build_answers_fail, test_clamp_workers, test_mask,
@@ -889,7 +979,7 @@ def main():
                test_feed_stops_on_empty, test_start_job_validation,
                test_build_answers_all_quest_types,
                test_doc_resume_from_server,
-               test_should_try_force, test_ok_or_pending, test_credit_call_uses_lock,
+               test_should_try_force, test_credit_call_uses_lock,
                test_doc_404_never_retries, test_doc_422_then_success,
                test_doc_pending_after_all_tries, test_progression_body_matches_client,
                test_prog_done_not_false_positive,
@@ -903,7 +993,10 @@ def main():
                test_nop_de_co_cau_sai, test_feed_lazy,
                test_practice_mot_profile_moi_lan, test_throttle_toan_cuc,
                test_type9_lam_sai_that, test_feed_thieu_totalpages,
-               test_one_test_that, test_dung_khi_da_bam, test_earnt_khong_cong_gi):
+               test_one_test_that, test_dung_khi_da_bam, test_earnt_khong_cong_gi,
+               test_wipe_va_xoa_state, test_state_file_chan_traversal,
+               test_profile_khong_co_tai_khoan, test_reauth_khi_401,
+               test_watch_budget):
         fn()
     print()
     if FAILED:
