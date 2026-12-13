@@ -1,7 +1,8 @@
 name: dong-goi-portable
 
-# Đẩy tag v* là tự tạo release kèm dlib-tool-win64.zip (Python nhúng sẵn).
-# File zip chứa: python\ (embeddable), dlib_tool.py, selfcheck.py, chay.bat, .README.md
+# Đẩy tag v* (hoặc bấm Run workflow) là tạo release kèm dlib-tool-win64.zip:
+# python\ (embeddable, không cần cài Python) + dlib_tool.py + selfcheck.py
+# + chay.bat + HDSD.txt
 on:
   push:
     tags: ["v*"]
@@ -24,7 +25,8 @@ jobs:
           $u = "https://www.python.org/ftp/python/$env:PY_VER/python-$env:PY_VER-embed-amd64.zip"
           Invoke-WebRequest $u -OutFile py.zip
           Expand-Archive py.zip -DestinationPath python
-          # ._pth mặc định có "." = thư mục chứa python.exe; script ở thư mục cha nên dlib_tool tự chèn sys.path khi selftest
+          # ._pth có "." = thư mục chứa python.exe; dlib_tool.py ở thư mục cha
+          # nên khi selftest nó tự chèn sys.path (không phụ thuộc ._pth).
           $pth = Get-ChildItem python\python*._pth | Select-Object -First 1
           if (-not (Select-String -Path $pth -Pattern '^\.$' -Quiet)) { Add-Content $pth '.' }
 
@@ -33,8 +35,18 @@ jobs:
         run: |
           New-Item -ItemType Directory out\dlib-tool-win64 | Out-Null
           Copy-Item python out\dlib-tool-win64\python -Recurse
-          Copy-Item dlib_tool.py,selfcheck.py,chay.bat,.README.md out\dlib-tool-win64\
-          Compress-Archive -Path out\dlib-tool-win64 -DestinationPath dlib-tool-win64.zip
+          Copy-Item dlib_tool.py,selfcheck.py,chay.bat,HDSD.txt out\dlib-tool-win64\
+
+      - name: Nén mức cao nhất
+        shell: pwsh
+        run: |
+          $seven = "C:\Program Files\7-Zip\7z.exe"
+          if (Test-Path $seven) {
+            & $seven a -tzip -mx=9 -mm=Deflate -r dlib-tool-win64.zip .\out\dlib-tool-win64 | Out-Null
+          } else {
+            Compress-Archive -Path out\dlib-tool-win64 -DestinationPath dlib-tool-win64.zip -CompressionLevel Optimal
+          }
+          "Kích thước: {0:N1} MB" -f ((Get-Item dlib-tool-win64.zip).Length / 1MB)
 
       - name: Đăng release
         shell: pwsh
