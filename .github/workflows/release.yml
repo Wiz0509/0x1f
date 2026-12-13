@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (pin SHA)
-      - name: selfcheck (offline, 193 assert)
+      - name: selfcheck (offline, 204 assert)
         run: python3 selfcheck.py
 
   build:

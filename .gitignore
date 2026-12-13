@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 dist/
 .patchright-cli/
+HANDOFF.md
+MASTER-PROMPT.md
+PLAN.md

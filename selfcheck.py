@@ -365,7 +365,7 @@ def test_doc_pending_after_all_tries():
 
 def test_progression_body_matches_client():
     print("progression: đúng 2 trường như client thật (dò từ bundle)")
-    b = T.progression_body("rid1", 3, 10, 5)
+    b = T.progression_body("rid1", 3)
     eq("chỉ 2 trường", sorted(b), ["page", "resource_id"])
     eq("page đúng", b["page"], 3)
 
@@ -583,9 +583,12 @@ def test_api_guard():
         c.request("POST", "/api/stop", body="{}",
                   headers={"Content-Type": "application/json"})
         r = c.getresponse()
-        eq("JSON POST được 200", r.status, 200)
+        T.JOB["running"] = True
+        c.request("POST", "/api/stop", body="{}",
+                  headers={"Content-Type": "application/json"})
+        eq("stop lúc đang chạy -> 200", c.getresponse().status, 200)
         check("đã bật cờ đang dừng", T.JOB.get("stopping") is True)
-        T.JOB["stopping"] = False
+        T.JOB.update(stopping=False, running=False)
         c.close()
         T.STOP.clear()
     finally:
@@ -1059,6 +1062,68 @@ def test_api_use_ma_khong_ton_tai():
         srv.server_close()
 
 
+def test_du_lieu_server_hinh_dang_la():
+    print("server trả data là list / phần tử rác: không sập")
+    eq("_data(list) -> {}", T._data({"data": [1, 2]}), {})
+    eq("_data(None) -> {}", T._data({"data": None}), {})
+    eq("_data(thiếu) -> {}", T._data({}), {})
+    T.mark_result("videos", "k-la", 200, {"data": [1, 2]}, 0, 0, title="t")
+    eq("mark_result không sập", T.STATE["lanes"]["videos"]["k-la"]["ok"], False)
+    eq("_int rác -> 0", (T._int("x"), T._int(None), T._int("7")), (0, 0, 7))
+    with T.LOCK:
+        T.STATE["lanes"]["docs"] = {"x": {"ok": True, "diamond": "x", "t": 1}}
+    T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t",
+                                         "grade": 9}}
+    T.ACCT["active"] = "8000000001"
+    prog = T.progress()
+    eq("progress không sập", prog["Khối 9"]["diamond"], 0)
+
+
+def test_stop_khi_ranh_khong_khoa_ui():
+    print("bấm Dừng lúc rảnh: không bật cờ làm khoá nút Bắt đầu")
+    import http.client
+    from http.server import ThreadingHTTPServer
+    T.JOB["running"] = False
+    T.JOB["stopping"] = False
+    T.STOP.clear()
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+        c.request("POST", "/api/stop", body="{}",
+                  headers={"Content-Type": "application/json"})
+        eq("vẫn 200", c.getresponse().status, 200)
+        c.close()
+        eq("không bật stopping", T.JOB["stopping"], False)
+        check("không bật STOP", not T.STOP.is_set())
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_phut_am_khong_dung_ngay():
+    print("--minutes âm bị kẹp về 0 (không dừng job ngay lập tức)")
+    real = (T.profile, T.LANE_FN["docs"])
+    T.profile = lambda force=False: (0, 0, 0, 0)
+    T.LANE_FN["docs"] = lambda lim: None
+    with T.LOCK:
+        T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t"}}
+        T.ACCT["active"] = "8000000001"
+        T.JOB["running"] = False
+    try:
+        ok, _ = T.start_job({"docs": 1}, minutes=-5, workers_n=1)
+        eq("start được", ok, True)
+        eq("phút kẹp về 0", T.CFG["minutes"], 0.0)
+        T.STOP.set()
+        for _ in range(60):
+            if not T.JOB["running"]:
+                break
+            time.sleep(0.05)
+    finally:
+        T.profile, T.LANE_FN["docs"] = real
+        T.STOP.clear()
+
+
 def main():
     print("selfcheck dlib_tool v%s — du lieu tam: %s" % (T.VERSION, T.DATA))
     for fn in (test_build_answers, test_build_answers_fail, test_clamp_workers, test_mask,
@@ -1086,6 +1151,8 @@ def main():
                test_state_of_dung_chung_state_file,
                test_retry_chi_cho_get_va_progression,
                test_start_job_xoa_tin_hieu_dung_cu, test_api_use_ma_khong_ton_tai,
+               test_du_lieu_server_hinh_dang_la, test_stop_khi_ranh_khong_khoa_ui,
+               test_phut_am_khong_dung_ngay,
                test_profile_khong_co_tai_khoan, test_reauth_khi_401,
                test_watch_budget):
         fn()

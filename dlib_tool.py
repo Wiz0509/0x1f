@@ -78,10 +78,22 @@ def log(*a):
         del LOG[:-400]
 
 
-def mask(s, keep=4):
+def _data(d):
+    """`data` của response, luôn là dict — server có endpoint trả list/None."""
+    return d.get("data") if isinstance(d, dict) and isinstance(d.get("data"), dict) else {}
+
+
+def _int(x):
+    try:
+        return int(x or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def mask(s):
     """Không bao giờ để lộ bí mật ra log/UI."""
     s = str(s or "")
-    return s if len(s) <= keep else s[:keep] + "…"
+    return s if len(s) <= 4 else s[:4] + "…"
 
 
 def clamp_workers(n):
@@ -110,16 +122,24 @@ def _load_accounts():
 
 def _save_accounts():
     with LOCK:
-        os.makedirs(DATA, exist_ok=True)
-        tmp = ACCOUNTS_FILE + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
-        with os.fdopen(fd, "w") as f:
-            json.dump(ACCT, f, ensure_ascii=False)
-        os.replace(tmp, ACCOUNTS_FILE)
         try:
-            os.chmod(ACCOUNTS_FILE, stat.S_IRUSR | stat.S_IWUSR)
-        except OSError:
-            pass
+            os.makedirs(DATA, exist_ok=True)
+            tmp = ACCOUNTS_FILE + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                         stat.S_IRUSR | stat.S_IWUSR)
+            with os.fdopen(fd, "w") as f:
+                json.dump(ACCT, f, ensure_ascii=False)
+            try:
+                os.replace(tmp, ACCOUNTS_FILE)
+            except OSError:               # AV Windows/OneDrive giữ file
+                with open(ACCOUNTS_FILE, "w") as f:
+                    json.dump(ACCT, f, ensure_ascii=False)
+            try:
+                os.chmod(ACCOUNTS_FILE, stat.S_IRUSR | stat.S_IWUSR)
+            except OSError:
+                pass
+        except OSError as e:
+            log("không ghi được accounts.json:", str(e)[:80])
 
 
 def current():
@@ -180,8 +200,10 @@ class Http:
             else:
                 delay = d
                 self.next_ok = now + d
-        if delay > 0:
-            time.sleep(delay)
+        while delay > 0 and not STOP.is_set():
+            step = min(delay, 0.2)
+            STOP.wait(step)
+            delay -= step
 
     def penalize(self, secs=0.0):
         with self.lock:
@@ -254,7 +276,7 @@ def login(code, password, school=None):
     body = {"member_code": code, "member_password": password,
             "member_school": school, "type": 0}
     s, d, _ = HTTP.raw("/auth/login", body)
-    tok = ((d.get("data") or {}).get("token") or {}).get("value") if isinstance(d, dict) else None
+    tok = (_data(d).get("token") or {}).get("value") if isinstance(d, dict) else None
     if not (s in (200, 201) and tok):
         msg = d.get("message") if isinstance(d, dict) else None
         return False, msg or "Đăng nhập thất bại (HTTP %s)" % s
@@ -268,10 +290,16 @@ def login(code, password, school=None):
     return True, "ok"
 
 
+REAUTH_FAIL_AT = [0.0]
+
+
 def reauth():
+    if time.time() - REAUTH_FAIL_AT[0] < 60:   # vừa fail: đừng bắn login tiếp
+        return False
     cur = current()
     ok, msg = login(cur.get("code"), cur.get("password"), cur.get("school"))
     if not ok:
+        REAUTH_FAIL_AT[0] = time.time()
         log("hết phiên và đăng nhập lại thất bại:", msg)
     return ok
 
@@ -284,7 +312,7 @@ def profile(force=False):
         if not force and time.time() - PROFILE["t"] < 5:
             return PROFILE["v"]
     s, d = HTTP.call("/my/profile")
-    x = (d.get("data") or {}) if s == 200 else {}
+    x = _data(d) if s == 200 else {}
     if x:
         v = (int(x.get("member_numdiamond") or 0), int(x.get("member_numpoint") or 0),
              int(x.get("doc_watch") or 0), int(x.get("video_watch") or 0))
@@ -342,20 +370,23 @@ def save_state(force=False):
         if not force and JOB["running"] and now - _LAST_SAVE[0] < 0.5:
             return
         _LAST_SAVE[0] = now
-        os.makedirs(DATA, exist_ok=True)
         path = state_file()
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(STATE, f, ensure_ascii=False)
         try:
-            os.replace(tmp, path)
-        except OSError:                 # Termux /sdcard (FUSE) / AV Windows giữ file
+            os.makedirs(DATA, exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(STATE, f, ensure_ascii=False)
             try:
+                os.replace(tmp, path)
+            except OSError:             # Termux /sdcard (FUSE) / AV Windows giữ file
                 with open(path, "w") as f:
                     json.dump(STATE, f, ensure_ascii=False)
-                os.remove(tmp)
-            except OSError:
-                pass
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        except OSError as e:            # thư mục read-only / đĩa đầy
+            log("không ghi được state:", str(e)[:80])
 
 
 def should_try(lane, key):
@@ -440,11 +471,9 @@ def settle():
     save_state()
 
 
-def progression_body(rid, page, pages, rtype=None, **extra):
+def progression_body(rid, page):
     """Client thật chỉ gửi 2 trường này (dò từ bundle: {resource_id, page})."""
-    body = {"resource_id": rid, "page": page}
-    body.update(extra)
-    return body
+    return {"resource_id": rid, "page": page}
 
 
 def feed(path, size=100):
@@ -456,10 +485,14 @@ def feed(path, size=100):
     seen, page = set(), 1
     while not STOP.is_set():
         s, d = HTTP.call("%s?page=%d&pageSize=%d" % (path, page, size))
-        pay = (d.get("data") or {}) if isinstance(d, dict) else {}
+        pay = _data(d) if isinstance(d, dict) else {}
         batch = pay.get("data") or []
         for cate in batch:
+            if not isinstance(cate, dict):
+                continue
             for r in cate.get("resources") or []:
+                if not isinstance(r, dict):
+                    continue
                 rid = r.get("resource_id")
                 if rid and rid not in seen:
                     seen.add(rid)
@@ -473,7 +506,7 @@ def feed(path, size=100):
 
 def detail(rid, path="/resources/get/"):
     s, d = HTTP.call(path + str(rid))
-    return (d.get("data") or {}) if s == 200 else {}
+    return _data(d) if s == 200 else {}
 
 
 def done_pages(det):
@@ -526,10 +559,15 @@ def credit_call(path, body=None):
     Phải khoá lại: 💎 là chỉ số toàn tài khoản, chạy nhiều worker song song mà đo
     không khoá thì điểm của worker khác bị gán nhầm vào bài này.
     """
-    with CREDIT_LOCK:
+    while not CREDIT_LOCK.acquire(timeout=0.2):
+        if STOP.is_set():
+            return 0, {}, 0, 0
+    try:
         before = profile(True)
         s, d = HTTP.call(path, body)
         after = profile(True)
+    finally:
+        CREDIT_LOCK.release()
     return s, d, after[0] - before[0], after[1] - before[1]
 
 
@@ -539,7 +577,7 @@ def mark_result(lane, key, s, d, dd, dp, **extra):
     `earnt` mà không cộng gì = server bảo đã nhận trước đó -> ghi skipped, KHÔNG
     đếm là "xong" và không thử lại vô ích.
     """
-    earnt = isinstance(d, dict) and bool((d.get("data") or {}).get("earnt"))
+    earnt = isinstance(d, dict) and bool(_data(d).get("earnt"))
     if dd or dp:
         mark_attempt(lane, key, True, status=s, diamond=dd, point=dp, **extra)
     elif earnt and s in (200, 201):
@@ -608,7 +646,7 @@ def one_doc(lane, default_rtype, it):
         if STOP.is_set():
             return
         s, _ = HTTP.call("/resources/progression",
-                         progression_body(rid, page, pages, rtype))
+                         progression_body(rid, page))
         if s not in (200, 201):
             mark_attempt(lane, rid, False, pages=pages, status=s, rtype=rtype,
                          title=it["title"], error="progression %s" % s)
@@ -636,7 +674,7 @@ def one_doc(lane, default_rtype, it):
             log(lane, mask(rid), "%d trang" % pages, "OK", "+%d💎" % dd, it["title"][:30])
             return
         if (dd == 0 and dp == 0 and s in (200, 201)
-                and (d.get("data") or {}).get("earnt")):
+                and _data(d).get("earnt")):
             mark_done(lane, rid, False, pages=pages, status=s, skipped="đã-earn",
                       rtype=rtype, title=it["title"])
             save_state()
@@ -791,7 +829,7 @@ def one_game(it):
 
 def lane_labs(limit):
     todo = []
-    for r in HTTP.call("/home/resources")[1].get("data", {}).get("lab") or []:
+    for r in _data(HTTP.call("/home/resources")[1]).get("lab") or []:
         if STOP.is_set():
             break
         rid = r.get("resource_id")
@@ -832,7 +870,7 @@ def one_lab(lane, it):
         if not lid or STOP.is_set():
             continue
         s, d = HTTP.call("/resources/lab/get/" + str(lid))
-        info = (d.get("data") or {}) if s == 200 else {}
+        info = _data(d) if s == 200 else {}
         if int(info.get("is_earn") or 0) == 1:
             earned += 1
             continue
@@ -984,7 +1022,7 @@ def one_test(it):
         return
     rid = it["rid"]
     s, d = HTTP.call("/tests/get/%s" % rid)
-    data = dict((d.get("data") or {}) if s == 200 else {})
+    data = dict(_data(d) if s == 200 else {})
     payload, score = None, 0.0
     if data.get("questions"):
         n = len(data["questions"])
@@ -1004,7 +1042,7 @@ def one_test(it):
             "questions": payload["questions"],
             "is_re_exam": False}
     s2, d2, dd, dp = credit_call("/tests/submit", body)
-    res = (d2.get("data") or {}) if isinstance(d2, dict) else {}
+    res = _data(d2) if isinstance(d2, dict) else {}
     ok = dd > 0 or dp > 0 or bool(res.get("earnt"))
     mark_attempt("tests", rid, ok, status=s2, diamond=dd, point=dp, questions=n,
                  score=round(score, 2), title=it["title"],
@@ -1020,7 +1058,7 @@ def lane_practice(limit):
     if not pid:
         log("luyện tập: không tìm được đề, bỏ qua")
         return
-    payload = build_answers((HTTP.call("/practice-test/get/" + pid)[1].get("data") or {}))
+    payload = build_answers(_data(HTTP.call("/practice-test/get/" + pid)[1]))
     if not payload:
         log("luyện tập: đề không có đáp án đúng, bỏ qua")
         return
@@ -1031,7 +1069,7 @@ def lane_practice(limit):
         JOB["done"] = 0
     while not STOP.is_set() and (not limit or n < limit):
         if n and n % 20 == 0:
-            fresh = build_answers((HTTP.call("/practice-test/get/" + pid)[1].get("data") or {}))
+            fresh = build_answers(_data(HTTP.call("/practice-test/get/" + pid)[1]))
             payload = fresh or payload
         n += 1
         s, d = HTTP.call("/practice-test/submit",
@@ -1039,7 +1077,7 @@ def lane_practice(limit):
         after = profile(True)
         dd, dp = after[0] - bal[0], after[1] - bal[1]
         bal = after
-        ok = dd > 0 or dp > 0 or bool(((d or {}).get("data") or {}).get("earnt"))
+        ok = dd > 0 or dp > 0 or bool(_data(d).get("earnt"))
         miss = 0 if ok else miss + 1
         with LOCK:
             STATE["practice"]["last"] = {"ok": ok, "diamond": dd, "point": dp,
@@ -1088,6 +1126,16 @@ def env_score():
 
 
 def watch_budget():
+    if JOB.get("watch"):
+        return
+    JOB["watch"] = True
+    try:
+        _watch()
+    finally:
+        JOB["watch"] = False
+
+
+def _watch():
     deadline = time.time() + CFG["minutes"] * 60 if CFG["minutes"] else None
     if not (deadline or CFG["diamond"] or CFG["points"]):
         return                       # không có ngưỡng thì khỏi poll profile
@@ -1111,16 +1159,16 @@ def watch_budget():
 def run_job(cfg):
     global CFG
     CFG = cfg
+    d0 = p0 = d1 = p1 = 0
     with LOCK:
         JOB.update(running=True, stopping=False, lane="", done=0, total=0, t0=time.time(),
                    reason="", gain=[0, 0])
-    d0, p0, _, _ = profile(True)
-    JOB["d0"], JOB["p0"] = d0, p0
-    log("BẮT ĐẦU 💎%d point %d | làn: %s | %d worker"
-        % (d0, p0, ", ".join(LANES[k] for k in cfg["lanes"]), workers()))
-    threading.Thread(target=watch_budget, daemon=True).start()
-    d1, p1 = d0, p0
     try:
+        d0, p0, _, _ = profile(True)
+        JOB["d0"], JOB["p0"] = d0, p0
+        log("BẮT ĐẦU 💎%d point %d | làn: %s | %d worker"
+            % (d0, p0, ", ".join(LANES[k] for k in cfg["lanes"]), workers()))
+        threading.Thread(target=watch_budget, daemon=True).start()
         for name in ORDER:
             if STOP.is_set() or name not in cfg["lanes"]:
                 continue
@@ -1132,19 +1180,21 @@ def run_job(cfg):
             except Exception as e:                                    # noqa: BLE001
                 log("làn", name, "lỗi:", str(e)[:160])
         d1, p1, _, _ = profile(True)
-    finally:
-        with LOCK:                     # luôn nhả cờ: lỗi giữa job không làm kẹt UI
+    except Exception as e:                                            # noqa: BLE001
+        log("job lỗi:", str(e)[:160])
+    finally:                          # luôn nhả cờ, kể cả khi profile()/lane ném lỗi
+        with LOCK:
             JOB.update(running=False, stopping=False, lane="", gain=[d1 - d0, p1 - p0],
                        reason=JOB["reason"] or ("đã dừng" if STOP.is_set() else "xong"))
-    log("XONG +%d💎 +%dpt | tổng %d💎 %dpt | %d request, %.1f KB"
-        % (d1 - d0, p1 - p0, d1, p1, HTTP.n, HTTP.nbytes / 1024.0))
-    save_state(force=True)
-
+        save_state(force=True)
+        log("XONG +%d💎 +%dpt | tổng %d💎 %dpt | %d request, %.1f KB"
+            % (d1 - d0, p1 - p0, d1, p1, HTTP.n, HTTP.nbytes / 1024.0))
 
 def start_job(lanes, minutes=0, diamond=0, points=0, workers_n=DEFAULT_WORKERS,
               score=None):
-    if JOB["running"]:
-        return False, "Đang chạy"
+    with LOCK:
+        if JOB["running"]:
+            return False, "Đang chạy"
     if not token() and not current().get("password"):
         return False, "Chưa có tài khoản"
     lanes = {k: max(0, int(v or 0)) for k, v in (lanes or {}).items() if k in LANES}
@@ -1154,9 +1204,16 @@ def start_job(lanes, minutes=0, diamond=0, points=0, workers_n=DEFAULT_WORKERS,
           if isinstance(score, (list, tuple)) and len(score) == 2 else env_score())
     cfg = {"lanes": lanes, "minutes": float(minutes or 0), "diamond": int(diamond or 0),
            "points": int(points or 0), "workers": clamp_workers(workers_n), "score": sc}
-    STOP.clear()                   # xoá tín hiệu dừng CŨ trước khi job mới chạy
-    JOB["running"] = True          # đặt trước khi start: không để lộ khe đổi tài khoản
-    threading.Thread(target=run_job, args=(cfg,), daemon=True).start()
+    cfg["minutes"] = max(0.0, cfg["minutes"])
+    with LOCK:
+        STOP.clear()               # xoá tín hiệu dừng CŨ trước khi job mới chạy
+        JOB["running"] = True      # đặt trước khi start: không để lộ khe đổi tài khoản
+    try:
+        threading.Thread(target=run_job, args=(cfg,), daemon=True).start()
+    except Exception as e:                                        # noqa: BLE001
+        with LOCK:
+            JOB["running"] = False
+        return False, "không tạo được luồng: %s" % e
     return True, "ok"
 
 
@@ -1169,11 +1226,11 @@ def assignments():
                       ("bai_kiem_tra", "/lms/course/student/tests/get-all-histories"),
                       ("thong_bao", "/lms/course/student/announcements/get-all")):
         s, d = HTTP.call(path)
-        pay = (d.get("data") or {}) if isinstance(d, dict) else {}
+        pay = _data(d) if isinstance(d, dict) else {}
         out[key] = {"status": s, "items": pay.get("data") or []}
     today = time.strftime("%Y-%m-%d")
     s, d = HTTP.call("/lms/course/student/date/assign-by-date?date=" + today)
-    pay = (d.get("data") or {}) if isinstance(d, dict) else {}
+    pay = _data(d) if isinstance(d, dict) else {}
     out["hom_nay"] = {"status": s, "date": today, "items": pay if isinstance(pay, list) else []}
     return out
 
@@ -1195,7 +1252,7 @@ header .sub{color:var(--mut);font-size:12px}
 .stats{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:8px;background:#101317;margin:0 0 10px}
 .stats>div{padding:7px 9px;border-right:1px solid var(--line);min-width:0}
 .stats>div:last-child{border-right:0}
-.stats b{display:block;font-size:17px;font-variant-numeric:tabular-nums;font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.stats b{display:block;font-size:17px;font-variant-numeric:tabular-nums;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .stats span{font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
 input,select{background:#0b0d10;border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:8px;font-size:14px;width:100%}
 button{border:1px solid var(--line);background:#1b1f26;color:var(--fg);border-radius:8px;padding:9px 14px;font-size:14px;cursor:pointer}
@@ -1220,7 +1277,7 @@ td,th{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left;vertic
 th{color:var(--mut);font-weight:500;font-size:11px;text-transform:uppercase}
 </style></head><body><div class="wrap">
 <header><h1>DLib K12</h1><span class="sub" id="who">chưa có tài khoản</span>
-<span class="sub" style="margin-left:auto" id="ver">v__VER__</span></header>
+<span class="sub" style="margin-left:auto">v__VER__</span></header>
 
 <div class="card"><h2>Tài khoản</h2>
  <div class="stats">
@@ -1274,7 +1331,7 @@ th{color:var(--mut);font-weight:500;font-size:11px;text-transform:uppercase}
 
 <div class="card"><h2>Bài tập / kiểm tra (chỉ để xem — tự làm tay)</h2>
  <div class="row"><button id="asg">Tải danh sách</button>
-  <span class="mut" id="asgnote">Tool không tự nộp bài tập hay bài kiểm tra.</span></div>
+  <span class="mut">Tool không tự nộp bài tập hay bài kiểm tra.</span></div>
  <div id="asgbox" style="margin-top:8px"></div>
 </div>
 </div><script>
@@ -1288,7 +1345,9 @@ Object.entries(LB).forEach(([k,v])=>{
  $('lanes').append(d);
 });
 let last='';
-async function j(u,b){const r=await fetch(u,{method:b?'POST':'GET',headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});return r.json()}
+async function j(u,b){const r=await fetch(u,{method:b?'POST':'GET',headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});
+ if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+addEventListener('unhandledrejection',e=>{const m=document.getElementById('msg')||document.getElementById('lmsg');if(m){m.textContent='Lỗi: '+((e.reason&&e.reason.message)||'không rõ');m.className='msg'}});
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function tick(){
  try{const s=await j('/api/status');
@@ -1394,15 +1453,15 @@ def school_view():
                       "Báo cáo theo lớp chỉ có ở phía giáo viên (cần lession_id/khoá học)."}
     s, d = HTTP.call("/home/resources/get-stats?resource_type=1")
     out["tai_nguyen"] = {"status": s,
-                         "count": (d.get("data") or {}).get("count") if isinstance(d, dict) else None}
+                         "count": _data(d).get("count") if isinstance(d, dict) else None}
     today = time.strftime("%Y-%m-%d")
     s, d = HTTP.call("/thtv/student/get-all?date[0]=%s&date[1]=%s" % (today, today))
-    pay = (d.get("data") or {}) if isinstance(d, dict) else {}
+    pay = _data(d) if isinstance(d, dict) else {}
     out["tiet_doc_thu_vien"] = {"status": s,
                                 "so_tiet": sum(len(pay.get(k) or []) for k in
                                                ("data", "data_soon", "data_happen", "data_expired"))}
     s, d = HTTP.call("/lms/course/student/get-all")
-    pay = (d.get("data") or {}) if isinstance(d, dict) else {}
+    pay = _data(d) if isinstance(d, dict) else {}
     out["khoa_hoc"] = {"status": s, "so_khoa": len(pay.get("data") or [])}
     return out
 
@@ -1416,7 +1475,7 @@ def progress():
         lanes = {}
         diamonds = 0
         for lane, items in state_of(code).items():
-            dd = sum(int(v.get("diamond") or 0) for v in items.values())
+            dd = sum(_int(v.get("diamond")) for v in items.values())
             lanes[lane] = {"xong": sum(1 for v in items.values() if v.get("ok")),
                            "da_ghi_nhan": len(items), "diamond": dd}
             diamonds += dd
@@ -1434,10 +1493,15 @@ def progress():
 LOCAL_IPS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
 
-def api_block_reason(ip, ctype, post=False):
-    """/api điều khiển tài khoản: chỉ máy này, và POST phải là JSON thật."""
-    if ip not in LOCAL_IPS and os.environ.get("DLIB_ALLOW_REMOTE") != "1":
+def api_block_reason(ip, ctype, post=False, host=""):
+    """/api điều khiển tài khoản: chỉ máy này, Host phải là localhost, POST phải JSON."""
+    remote = os.environ.get("DLIB_ALLOW_REMOTE") == "1"
+    if ip not in LOCAL_IPS and not remote:
         return "chỉ nhận từ máy này (đặt DLIB_ALLOW_REMOTE=1 để mở LAN)"
+    if not remote and host:
+        name = host.rsplit(":", 1)[0].strip("[]").lower()
+        if name not in ("127.0.0.1", "localhost", "::1"):
+            return "Host không phải localhost"
     if post and (ctype or "").split(";")[0].strip().lower() != "application/json":
         return "POST /api phải có Content-Type: application/json"
     return ""
@@ -1475,7 +1539,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.startswith("/api/"):
             return False
         why = api_block_reason(self.client_address[0],
-                               self.headers.get("Content-Type"), post)
+                               self.headers.get("Content-Type"), post,
+                               self.headers.get("Host"))
         if why:
             self._send(403, {"error": why})
             return True
@@ -1489,8 +1554,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    timeout = 10            # kết nối treo không giữ thread mãi
+
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            return {}
+        if n < 0 or n > 1 << 20:          # > 1 MB là vô lý với UI này
+            return {}
         try:
             return json.loads(self.rfile.read(n) or b"{}")
         except ValueError:
@@ -1576,8 +1648,9 @@ class Handler(BaseHTTPRequestHandler):
                                 b.get("points"), b.get("workers"), b.get("score"))
             return self._send(200, {"ok": ok, "error": "" if ok else msg})
         if self.path == "/api/stop":
-            STOP.set()
-            JOB["stopping"] = True
+            if JOB["running"]:          # rảnh thì đừng bật cờ (không có finally để nhả)
+                STOP.set()
+                JOB["stopping"] = True
             return self._send(200, {"ok": True})
         self._send(404, {"error": "không có"})
 
@@ -1661,7 +1734,11 @@ def cli():
     log("dữ liệu:", DATA)
     try:                               # kill/system shutdown: ghi nốt state
         import signal
-        signal.signal(signal.SIGTERM, lambda *_: (STOP.set(), save_state(force=True)))
+        def _bye(*_):
+            STOP.set()
+            save_state(force=True)
+            os._exit(0)
+        signal.signal(signal.SIGTERM, _bye)
     except (ImportError, AttributeError, ValueError, OSError):
         pass
     try:
