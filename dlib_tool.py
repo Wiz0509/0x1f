@@ -191,7 +191,7 @@ class Http:
         with self.lock:
             self.slow = max(0.0, self.slow * 0.9 - 0.01)
 
-    def raw(self, path, body=None, tok=None, method=None):
+    def raw(self, path, body=None, tok=None, method=None, retry=True):
         data = json.dumps(body).encode() if body is not None else None
         m = method or ("POST" if data is not None else "GET")
         for attempt in (0, 1):
@@ -211,27 +211,36 @@ class Http:
                 return r.status, payload, ra
             except Exception as e:                                  # noqa: BLE001
                 self.reset()
-                if attempt:
+                if attempt or not retry:
                     return 0, {"error": str(e)}, None
                 time.sleep(0.4)
         return 0, {}, None
 
-    def call(self, path, body=None, method=None):
+    def call(self, path, body=None, method=None, retry=None):
+        """retry=None: GET luôn thử lại; POST chỉ thử lại với endpoint gửi lại vô hại.
+
+        POST như /tests/submit, /audios/done-watch, /resources/lab/done mà thử lại
+        sau 5xx/timeout có thể nộp trùng -> để lần sau làm tiếp (pending) an toàn hơn.
+        """
+        if retry is None:
+            retry = body is None or path in POST_RETRY
         for attempt in (0, 1, 2):
             self.wait()
-            s, d, ra = self.raw(path, body, tok=token(), method=method)
+            s, d, ra = self.raw(path, body, tok=token(), method=method, retry=retry)
             if s in (401, 403) and attempt == 0 and current().get("password"):
                 if reauth():
                     continue
             if s == 429 or s >= 500:
                 self.penalize(float(ra) if (ra or "").isdigit() else 0.0)
-                if attempt < 2:
+                if retry and attempt < 2:
                     continue
             else:
                 self.relax()
             return s, d
         return s, d
 
+
+POST_RETRY = ("/resources/progression",)   # gửi lại báo tiến độ là vô hại
 
 HTTP = Http()
 
@@ -1102,7 +1111,6 @@ def watch_budget():
 def run_job(cfg):
     global CFG
     CFG = cfg
-    STOP.clear()
     with LOCK:
         JOB.update(running=True, stopping=False, lane="", done=0, total=0, t0=time.time(),
                    reason="", gain=[0, 0])
@@ -1111,20 +1119,23 @@ def run_job(cfg):
     log("BẮT ĐẦU 💎%d point %d | làn: %s | %d worker"
         % (d0, p0, ", ".join(LANES[k] for k in cfg["lanes"]), workers()))
     threading.Thread(target=watch_budget, daemon=True).start()
-    for name in ORDER:
-        if STOP.is_set() or name not in cfg["lanes"]:
-            continue
-        with LOCK:
-            JOB.update(lane=LANES[name], done=0, total=0)
-        log("=== %s ===" % LANES[name])
-        try:
-            LANE_FN[name](cfg["lanes"][name])
-        except Exception as e:                                        # noqa: BLE001
-            log("làn", name, "lỗi:", str(e)[:160])
-    d1, p1, _, _ = profile(True)
-    with LOCK:
-        JOB.update(running=False, lane="", gain=[d1 - d0, p1 - p0],
-                   reason=JOB["reason"] or ("đã dừng" if STOP.is_set() else "xong"))
+    d1, p1 = d0, p0
+    try:
+        for name in ORDER:
+            if STOP.is_set() or name not in cfg["lanes"]:
+                continue
+            with LOCK:
+                JOB.update(lane=LANES[name], done=0, total=0)
+            log("=== %s ===" % LANES[name])
+            try:
+                LANE_FN[name](cfg["lanes"][name])
+            except Exception as e:                                    # noqa: BLE001
+                log("làn", name, "lỗi:", str(e)[:160])
+        d1, p1, _, _ = profile(True)
+    finally:
+        with LOCK:                     # luôn nhả cờ: lỗi giữa job không làm kẹt UI
+            JOB.update(running=False, stopping=False, lane="", gain=[d1 - d0, p1 - p0],
+                       reason=JOB["reason"] or ("đã dừng" if STOP.is_set() else "xong"))
     log("XONG +%d💎 +%dpt | tổng %d💎 %dpt | %d request, %.1f KB"
         % (d1 - d0, p1 - p0, d1, p1, HTTP.n, HTTP.nbytes / 1024.0))
     save_state(force=True)
@@ -1143,6 +1154,7 @@ def start_job(lanes, minutes=0, diamond=0, points=0, workers_n=DEFAULT_WORKERS,
           if isinstance(score, (list, tuple)) and len(score) == 2 else env_score())
     cfg = {"lanes": lanes, "minutes": float(minutes or 0), "diamond": int(diamond or 0),
            "points": int(points or 0), "workers": clamp_workers(workers_n), "score": sc}
+    STOP.clear()                   # xoá tín hiệu dừng CŨ trước khi job mới chạy
     JOB["running"] = True          # đặt trước khi start: không để lộ khe đổi tài khoản
     threading.Thread(target=run_job, args=(cfg,), daemon=True).start()
     return True, "ok"
@@ -1518,7 +1530,12 @@ class Handler(BaseHTTPRequestHandler):
             if JOB["running"]:
                 return self._send(200, {"ok": False, "error": "Đang chạy, dừng trước đã"})
             code = str(b.get("code") or "")
+            ok = True
             with LOCK:
+                if b.get("remove") and code not in ACCT["accounts"]:
+                    ok, msg = False, "không có tài khoản này"
+                    _save_accounts()
+                    return self._send(200, {"ok": ok, "error": msg})
                 if b.get("remove"):
                     ACCT["accounts"].pop(code, None)
                     if ACCT["active"] == code:
@@ -1534,11 +1551,11 @@ class Handler(BaseHTTPRequestHandler):
                     ACCT["active"] = code
                     msg = "ok"
                 else:
-                    msg = "không có tài khoản này"
+                    ok, msg = False, "không có tài khoản này"
                 _save_accounts()
             load_state()
             profile(True)
-            return self._send(200, {"ok": True, "message": msg})
+            return self._send(200, {"ok": ok, "message": msg})
         if self.path == "/api/wipe":
             if JOB["running"]:
                 return self._send(200, {"ok": False, "error": "Đang chạy, dừng trước đã"})
@@ -1642,6 +1659,11 @@ def cli():
     srv = bind_server(host, port)
     log("UI: http://%s:%d  (Ctrl+C để dừng)" % (host, srv.server_port))
     log("dữ liệu:", DATA)
+    try:                               # kill/system shutdown: ghi nốt state
+        import signal
+        signal.signal(signal.SIGTERM, lambda *_: (STOP.set(), save_state(force=True)))
+    except (ImportError, AttributeError, ValueError, OSError):
+        pass
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

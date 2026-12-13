@@ -261,6 +261,7 @@ def test_start_job_validation():
     T.JOB["running"] = True
     ok, msg = T.start_job({"docs": 1})
     eq("chặn chạy chồng", (ok, msg), (False, "Đang chạy"))
+    T.JOB["running"] = False       # trả lại trạng thái rảnh cho các test sau
     T.JOB["running"] = False
 
 
@@ -956,7 +957,7 @@ def test_reauth_khi_401():
     print("hết phiên 401 -> tự đăng nhập lại rồi thử tiếp")
     seq = []
 
-    def raw(path, body=None, tok=None, method=None):
+    def raw(path, body=None, tok=None, method=None, retry=True):
         seq.append(path)
         if path == "/my/profile":
             return (401 if seq.count("/my/profile") == 1 else 200), {"data": {}}, None
@@ -990,6 +991,74 @@ def test_watch_budget():
     T.JOB["running"] = False
 
 
+def test_retry_chi_cho_get_va_progression():
+    print("retry: GET/5xx có thử lại, POST submit thì không (tránh nộp trùng)")
+    def make(resp):
+        h = T.Http()
+        h.gap, h.slow, h.next_ok = 0.0, 0.0, 0.0
+        calls = []
+        def raw(path, body=None, tok=None, method=None, retry=True):
+            calls.append(path)
+            return resp, {}, None
+        h.raw = raw
+        return h, calls
+    h, calls = make(500)
+    h.call("/videos/done-watch", {"video_id": "v"})      # POST không nằm whitelist
+    eq("POST 5xx chỉ gửi 1 lần", len(calls), 1)
+    h, calls = make(500)
+    h.call("/home/videos/get-all")                        # GET -> thử lại
+    eq("GET 5xx thử 3 lần", len(calls), 3)
+    h, calls = make(500)
+    h.call("/resources/progression", {"resource_id": 1, "page": 2})
+    eq("progression được thử lại", len(calls), 3)
+    h, calls = make(500)
+    h.call("/tests/submit", {"id": 1})
+    eq("nộp đề không gửi lại", len(calls), 1)
+
+
+def test_start_job_xoa_tin_hieu_dung_cu():
+    print("start_job: dừng cũ không làm job mới chết ngay; kết thúc nhả cờ")
+    real = (T.profile, T.LANE_FN["docs"])
+    T.profile = lambda force=False: (0, 0, 0, 0)
+    T.LANE_FN["docs"] = lambda lim: None
+    T.JOB["running"] = False
+    with T.LOCK:
+        T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t"}}
+        T.ACCT["active"] = "8000000001"
+    T.STOP.set()                       # người dùng bấm Dừng lúc đang rảnh
+    try:
+        ok, _ = T.start_job({"docs": 1}, workers_n=1)
+        eq("start được", ok, True)
+        check("đã xoá tín hiệu dừng cũ", not T.STOP.is_set())
+        for _ in range(60):
+            if not T.JOB["running"]:
+                break
+            time.sleep(0.05)
+        check("job kết thúc", not T.JOB["running"])
+        eq("cờ stopping đã nhả", T.JOB["stopping"], False)
+    finally:
+        T.profile, T.LANE_FN["docs"] = real
+        T.STOP.clear()
+
+
+def test_api_use_ma_khong_ton_tai():
+    print("/api/use: mã không tồn tại -> ok False")
+    import http.client
+    from http.server import ThreadingHTTPServer
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+        c.request("POST", "/api/use", body=json.dumps({"code": "999999"}),
+                  headers={"Content-Type": "application/json"})
+        body = json.loads(c.getresponse().read())
+        eq("ok=False", body["ok"], False)
+        c.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def main():
     print("selfcheck dlib_tool v%s — du lieu tam: %s" % (T.VERSION, T.DATA))
     for fn in (test_build_answers, test_build_answers_fail, test_clamp_workers, test_mask,
@@ -1015,6 +1084,8 @@ def main():
                test_one_test_that, test_dung_khi_da_bam, test_earnt_khong_cong_gi,
                test_wipe_va_xoa_state, test_state_file_chan_traversal,
                test_state_of_dung_chung_state_file,
+               test_retry_chi_cho_get_va_progression,
+               test_start_job_xoa_tin_hieu_dung_cu, test_api_use_ma_khong_ton_tai,
                test_profile_khong_co_tai_khoan, test_reauth_khi_401,
                test_watch_budget):
         fn()
