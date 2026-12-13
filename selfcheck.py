@@ -1050,6 +1050,8 @@ def test_api_use_ma_khong_ton_tai():
     from http.server import ThreadingHTTPServer
     srv = ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    real = T.HTTP.call
+    T.HTTP.call = lambda *a, **k: (0, {})   # test offline: handler có gọi profile cũng đừng ra mạng
     try:
         c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
         c.request("POST", "/api/use", body=json.dumps({"code": "999999"}),
@@ -1058,6 +1060,7 @@ def test_api_use_ma_khong_ton_tai():
         eq("ok=False", body["ok"], False)
         c.close()
     finally:
+        T.HTTP.call = real
         srv.shutdown()
         srv.server_close()
 
