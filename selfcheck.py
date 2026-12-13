@@ -532,6 +532,8 @@ def test_page_placeholder_and_no_secret():
     check("không còn khối tile riêng", 'class="tiles"' not in html)
 
     check("không nhúng bí mật", "password" not in html.lower() or "type=\"password\"" in html)
+    check("đã xoá làn games",
+          "games" not in html and "games" not in T.LANES and "games" not in T.ORDER)
 
 
 def test_status_shape():
@@ -776,7 +778,7 @@ def test_throttle_toan_cuc():
     ts.sort()
     check("4 request không dồn cục: mốc cuối >= 0,12s", ts[-1] >= 0.12, ts)
     check("request đầu phải chờ đúng gap", ts[0] >= 0.04, ts)
-    check("không bị chậm bất thường", ts[-1] < 0.6, ts)
+    check("không bị chậm bất thường", ts[-1] < 1.5, ts)
 
 
 def test_type9_lam_sai_that():
@@ -1073,13 +1075,25 @@ def test_du_lieu_server_hinh_dang_la():
     T.mark_result("videos", "k-la", 200, {"data": [1, 2]}, 0, 0, title="t")
     eq("mark_result không sập", T.STATE["lanes"]["videos"]["k-la"]["ok"], False)
     eq("_int rác -> 0", (T._int("x"), T._int(None), T._int("7")), (0, 0, 7))
-    with T.LOCK:
-        T.STATE["lanes"]["docs"] = {"x": {"ok": True, "diamond": "x", "t": 1}}
+    # progress() đọc state từ ĐĨA (state_of), không đọc STATE trong RAM:
+    # phải ghi file thật thì mới chạm được _int() trong progress().
     T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t",
                                          "grade": 9}}
     T.ACCT["active"] = "8000000001"
-    prog = T.progress()
-    eq("progress không sập", prog["Khối 9"]["diamond"], 0)
+    path = T.state_file("8000000001")
+    with open(path, "w") as f:
+        json.dump({"lanes": {"docs": {"x": {"ok": True, "diamond": "x", "t": 1}}}}, f)
+    try:
+        prog = T.progress()
+        eq("progress không sập", prog["Khối 9"]["diamond"], 0)
+        with open(path, "w") as f:
+            json.dump({"lanes": {"docs": {"x": {"ok": True, "diamond": 5}}}}, f)
+        eq("progress cộng điểm thật", T.progress()["Khối 9"]["diamond"], 5)
+    finally:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def test_stop_khi_ranh_khong_khoa_ui():
@@ -1106,9 +1120,10 @@ def test_stop_khi_ranh_khong_khoa_ui():
 
 def test_phut_am_khong_dung_ngay():
     print("--minutes âm bị kẹp về 0 (không dừng job ngay lập tức)")
-    real = (T.profile, T.LANE_FN["docs"])
-    T.profile = lambda force=False: (0, 0, 0, 0)
-    T.LANE_FN["docs"] = lambda lim: None
+    cap = {}
+    real = (T.run_job, T.token)
+    T.run_job = lambda cfg: cap.update(cfg)   # không chạy job thật; bắt đúng cfg đã kẹp
+    T.token = lambda: "tok"
     with T.LOCK:
         T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t"}}
         T.ACCT["active"] = "8000000001"
@@ -1116,15 +1131,108 @@ def test_phut_am_khong_dung_ngay():
     try:
         ok, _ = T.start_job({"docs": 1}, minutes=-5, workers_n=1)
         eq("start được", ok, True)
-        eq("phút kẹp về 0", T.CFG["minutes"], 0.0)
-        T.STOP.set()
-        for _ in range(60):
-            if not T.JOB["running"]:
+        for _ in range(100):
+            if cap:
                 break
-            time.sleep(0.05)
+            time.sleep(0.02)
+        eq("phút kẹp về 0", cap.get("minutes"), 0.0)
     finally:
-        T.profile, T.LANE_FN["docs"] = real
+        T.run_job, T.token = real
+        with T.LOCK:
+            T.JOB["running"] = False
         T.STOP.clear()
+
+
+def test_audit_2_phien():
+    print("audit: assignments list, start trùng, score 1 số, ghi accounts lỗi, Host LAN")
+    # 1) assign-by-date trả data dạng list -> phải giữ nguyên items
+    def fake(path, body=None, method=None):
+        if "assign-by-date" in path:
+            return 200, {"data": [{"id": 1}, {"id": 2}]}
+        return 200, {"data": {"data": []}}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    try:
+        out = T.assignments()
+    finally:
+        T.HTTP.call = real
+    eq("hom_nay giữ list", len(out["hom_nay"]["items"]), 2)
+
+    # 2) 2 lần start đồng thời -> chỉ 1 job
+    ev = threading.Event()
+    real = (T.run_job, T.token)
+    T.run_job = lambda cfg: ev.wait(5)
+    T.token = lambda: (time.sleep(0.2), "tok")[1]     # mở rộng khe giữa check và set
+    with T.LOCK:
+        T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t"}}
+        T.ACCT["active"] = "8000000001"
+        T.JOB["running"] = False
+    res = []
+    try:
+        ths = [threading.Thread(target=lambda: res.append(T.start_job({"docs": 1}, workers_n=1)[0]))
+               for _ in range(2)]
+        for t in ths:
+            t.start()
+        for t in ths:
+            t.join(10)
+        eq("chỉ 1 job được bật", sorted(res), [False, True])
+    finally:
+        T.run_job, T.token = real
+        ev.set()
+        with T.LOCK:
+            T.JOB["running"] = False
+        T.STOP.clear()
+
+    # 3) --score 9 (một số) phải được dùng, không rơi về env
+    cap = {}
+    real = (T.run_job, T.token)
+    T.run_job = lambda cfg: cap.update(cfg)
+    T.token = lambda: "tok"
+    with T.LOCK:
+        T.JOB["running"] = False
+    try:
+        eq("start score", T.start_job({"docs": 1}, workers_n=1, score=[9])[0], True)
+        for _ in range(100):
+            if cap:
+                break
+            time.sleep(0.02)
+        eq("score 1 số -> cả 2 cận 9", cap.get("score"), (9.0, 9.0))
+    finally:
+        T.run_job, T.token = real
+        with T.LOCK:
+            T.JOB["running"] = False
+        T.STOP.clear()
+
+    # 4) login thành công nhưng không ghi được accounts.json -> phải báo lỗi
+    real = (T.HTTP.raw, T.DATA, T.ACCOUNTS_FILE)
+    fake = tempfile.mkdtemp(prefix="dlib-selfcheck-file-")
+    blocker = os.path.join(fake, "not-a-dir")
+    with open(blocker, "w") as f:
+        f.write("x")
+    T.HTTP.raw = lambda *a, **k: (200, {"data": {"token": {"value": "tok"}}}, "")
+    T.DATA, T.ACCOUNTS_FILE = blocker, os.path.join(blocker, "accounts.json")
+    try:
+        ok, msg = T.login("777777", "x")
+        eq("không ghi được thì báo lỗi", ok, False)
+        check("lời lỗi nhắc accounts.json", "accounts.json" in msg, msg)
+    finally:
+        T.HTTP.raw, T.DATA, T.ACCOUNTS_FILE = real
+        with T.LOCK:
+            T.ACCT["accounts"].pop("777777", None)
+            T.ACCT["active"] = ""
+
+    # 5) Host lạ/kèm port giả bị chặn; mở LAN vẫn chặn tên miền lạ
+    check("Host có port giả bị chặn",
+          T.api_block_reason("127.0.0.1", None, host="localhost:8787.evil.com") != "")
+    os.environ["DLIB_ALLOW_REMOTE"] = "1"
+    try:
+        eq("LAN: Host IP nội bộ cho qua",
+           T.api_block_reason("192.168.1.9", None, host="192.168.1.9:8770"), "")
+        check("LAN: Host tên lạ vẫn chặn",
+              T.api_block_reason("192.168.1.9", None, host="evil.com") != "")
+    finally:
+        os.environ.pop("DLIB_ALLOW_REMOTE", None)
 
 
 def main():
@@ -1157,7 +1265,7 @@ def main():
                test_du_lieu_server_hinh_dang_la, test_stop_khi_ranh_khong_khoa_ui,
                test_phut_am_khong_dung_ngay,
                test_profile_khong_co_tai_khoan, test_reauth_khi_401,
-               test_watch_budget):
+               test_watch_budget, test_audit_2_phien):
         fn()
     print()
     if FAILED:

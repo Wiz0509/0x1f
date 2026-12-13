@@ -15,6 +15,7 @@ vào log.
 """
 import argparse
 import glob
+import ipaddress
 import json
 import math
 import os
@@ -56,7 +57,6 @@ LANES = {
     "ebooks": "Ebook",
     "videos": "Video",
     "audio": "Luyện nghe",
-    "games": "Game / Flashcard",
     "labs": "Lab tương tác",
     "sims": "Thí nghiệm ảo",
     "practice": "Luyện tập ∞ (kim cương)",
@@ -140,6 +140,8 @@ def _save_accounts():
                 pass
         except OSError as e:
             log("không ghi được accounts.json:", str(e)[:80])
+            return False
+    return True
 
 
 def current():
@@ -285,8 +287,10 @@ def login(code, password, school=None):
         rec.update(code=code, password=password, school=school,
                    token=tok, token_at=time.time())
         ACCT["active"] = code
-        _save_accounts()
+        saved = _save_accounts()
     log("đăng nhập:", mask(code))
+    if not saved:
+        return False, "Đăng nhập được nhưng không ghi được accounts.json (đĩa đầy/quyền file?)"
     return True, "ok"
 
 
@@ -793,40 +797,6 @@ def one_audio(it):
     log("audio", mask(aid), "OK" if ok else "FAIL", "+%d💎" % dd, it["title"][:34])
 
 
-def lane_games(limit):
-    todo = []
-    for r in feed("/games/home/get-all"):
-        if STOP.is_set():
-            break
-        rid = r.get("resource_id")
-        if rid and should_try("games", rid):
-            todo.append({"rid": rid, "title": r.get("resource_title", ""),
-                         "game_type": r.get("game_type")})
-        if limit and len(todo) >= limit:
-            break
-    log("%s: %d mục" % (LANES["games"], len(todo)))
-    run_pool(todo, one_game, workers())
-
-
-GAME_TYPE = {1: "matching", 2: "quiz", 3: "quiz2", 4: "quiz3", 5: "quiz4"}
-
-
-def one_game(it):
-    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
-        return
-    rid = it["rid"]
-    body = {"resource_id": rid, "isCompleted": True, "correctArray": [], "incorrectArray": [],
-            "inCorrectArray": [], "numCorrect": 0, "numSkip": 0,
-            "type": GAME_TYPE.get(it.get("game_type"), "quiz"),
-            "earntDiamond": 0, "earntHp": 0, "isEarnt": False}
-    s, d, dd, dp = credit_call("/games/submit/point", body)
-    ok = bool(dd or dp)
-    mark_result("games", rid, s, d, dd, dp, title=it["title"])
-    save_state()
-    step()
-    log("game", mask(rid), "OK" if ok else "FAIL", "+%d💎" % dd, it["title"][:34])
-
-
 def lane_labs(limit):
     todo = []
     for r in _data(HTTP.call("/home/resources")[1]).get("lab") or []:
@@ -1100,13 +1070,12 @@ LANE_FN = {
     "ebooks": lambda lim: lane_docs(lim, 2),
     "videos": lane_videos,
     "audio": lane_audio,
-    "games": lane_games,
     "labs": lane_labs,
     "sims": lane_sims,
     "practice": lane_practice,
     "tests": lane_tests,
 }
-ORDER = ["games", "tests", "labs", "sims", "audio", "videos", "docs", "ebooks", "practice"]
+ORDER = ["tests", "labs", "sims", "audio", "videos", "docs", "ebooks", "practice"]
 
 
 def workers():
@@ -1192,20 +1161,19 @@ def run_job(cfg):
 
 def start_job(lanes, minutes=0, diamond=0, points=0, workers_n=DEFAULT_WORKERS,
               score=None):
-    with LOCK:
-        if JOB["running"]:
-            return False, "Đang chạy"
     if not token() and not current().get("password"):
         return False, "Chưa có tài khoản"
     lanes = {k: max(0, int(v or 0)) for k, v in (lanes or {}).items() if k in LANES}
     if not lanes:
         return False, "Chọn ít nhất 1 mục"
-    sc = (parse_score(score[0], score[1])
-          if isinstance(score, (list, tuple)) and len(score) == 2 else env_score())
+    sc = (parse_score(score[0], score[1] if len(score) > 1 else score[0])
+          if isinstance(score, (list, tuple)) and len(score) in (1, 2) else env_score())
     cfg = {"lanes": lanes, "minutes": float(minutes or 0), "diamond": int(diamond or 0),
            "points": int(points or 0), "workers": clamp_workers(workers_n), "score": sc}
     cfg["minutes"] = max(0.0, cfg["minutes"])
-    with LOCK:
+    with LOCK:                     # kiểm + đặt trong CÙNG khoá: 2 request đồng thời không lọt
+        if JOB["running"]:
+            return False, "Đang chạy"
         STOP.clear()               # xoá tín hiệu dừng CŨ trước khi job mới chạy
         JOB["running"] = True      # đặt trước khi start: không để lộ khe đổi tài khoản
     try:
@@ -1230,7 +1198,7 @@ def assignments():
         out[key] = {"status": s, "items": pay.get("data") or []}
     today = time.strftime("%Y-%m-%d")
     s, d = HTTP.call("/lms/course/student/date/assign-by-date?date=" + today)
-    pay = _data(d) if isinstance(d, dict) else {}
+    pay = d.get("data") if isinstance(d, dict) else None
     out["hom_nay"] = {"status": s, "date": today, "items": pay if isinstance(pay, list) else []}
     return out
 
@@ -1340,7 +1308,7 @@ const LANES=__LANES__;
 const LB=__LABELS__;
 Object.entries(LB).forEach(([k,v])=>{
  const d=document.createElement('div');d.className='lane';
- d.innerHTML='<input type="checkbox" aria-label="'+esc(v)+'" id="u_'+k+'"'+((k!=='practice'&&k!=='games')?' checked':'')+
+ d.innerHTML='<input type="checkbox" aria-label="'+esc(v)+'" id="u_'+k+'"'+((k!=='practice')?' checked':'')+
   '><span class="nm">'+v+'</span><input type="number" aria-label="Số mục làn '+esc(v)+'" id="l_'+k+'" min="0" value="0" title="0 = hết">';
  $('lanes').append(d);
 });
@@ -1493,14 +1461,29 @@ def progress():
 LOCAL_IPS = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
 
+def _host_name(host):
+    """Tên trong Host header; cổng phải là số, không thì coi cả chuỗi là tên."""
+    h = str(host or "").strip()
+    if h.startswith("["):                       # [::1]:8787
+        return h[1:].split("]", 1)[0].lower()
+    name, sep, port = h.rpartition(":")
+    return (name if sep and port.isdigit() else h).lower()
+
+
 def api_block_reason(ip, ctype, post=False, host=""):
     """/api điều khiển tài khoản: chỉ máy này, Host phải là localhost, POST phải JSON."""
     remote = os.environ.get("DLIB_ALLOW_REMOTE") == "1"
     if ip not in LOCAL_IPS and not remote:
         return "chỉ nhận từ máy này (đặt DLIB_ALLOW_REMOTE=1 để mở LAN)"
-    if not remote and host:
-        name = host.rsplit(":", 1)[0].strip("[]").lower()
-        if name not in ("127.0.0.1", "localhost", "::1"):
+    if host:
+        name = _host_name(host)
+        ok = name in ("127.0.0.1", "localhost", "::1")
+        if not ok and remote:       # mở LAN: Host là IP nội bộ mới cho qua (chặn DNS rebinding)
+            try:
+                ok = ipaddress.ip_address(name).is_private or ipaddress.ip_address(name).is_loopback
+            except ValueError:
+                ok = False
+        if not ok:
             return "Host không phải localhost"
     if post and (ctype or "").split(";")[0].strip().lower() != "application/json":
         return "POST /api phải có Content-Type: application/json"

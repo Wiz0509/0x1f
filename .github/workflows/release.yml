@@ -25,7 +25,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (pin SHA)
-      - name: selfcheck (offline, 204 assert)
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5 (pin SHA)
+        with:
+          python-version: "3.12.10"
+      - name: selfcheck (offline, 215 assert)
         run: python3 selfcheck.py
 
   build:
@@ -70,25 +73,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "portable-" + (Get-Date -Format yyyyMMdd) }
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "portable-" + (Get-Date -Format yyyyMMdd) + "-" + $env:GITHUB_SHA.Substring(0,7) }
           $md5 = (Get-FileHash dlib-tool-win64.zip -Algorithm MD5).Hash.ToLower()
           $size = "{0:N0} B" -f (Get-Item dlib-tool-win64.zip).Length
           $notes = @(
-            "**Bản cập nhật mới nhất** — commit ``$($env:GITHUB_SHA.Substring(0,7))``"
+            "**Mỗi lần build là một release riêng** (tag = ngày + 7 ký tự commit) nên không đè lên nhau."
             ""
             "| | |"
             "|---|---|"
+            "| Commit | ``$($env:GITHUB_SHA.Substring(0,7))`` |"
             "| Build lúc | $(Get-Date -Format 'yyyy-MM-dd HH:mm') (giờ máy build) |"
             "| File | ``dlib-tool-win64.zip`` — $size |"
             "| md5 | ``$md5`` |"
-            ""
-            "File trong release bị **ghi đè** mỗi lần build; tiêu đề release giữ nguyên ngày đầu tiên,"
-            "nên hãy xem cột **Assets** để biết file được cập nhật lúc nào."
             ""
             "Bên trong: ``python\`` (Python 3.12 embeddable, Windows 11 x64 — không cần cài Python),"
             "``dlib_tool.py``, ``selfcheck.py``, ``chay.bat``, ``HDSD.txt``. Giải nén rồi double-click ``chay.bat``."
           ) -join "`n"
           gh release view $tag 2>$null
-          if ($LASTEXITCODE -ne 0) { gh release create $tag --title $tag }
+          if ($LASTEXITCODE -ne 0) { gh release create $tag --title $tag } else { gh release edit $tag --title $tag }
           gh release upload $tag dlib-tool-win64.zip --clobber
           gh release edit $tag --notes $notes

@@ -42,7 +42,7 @@ Trong mục "Tài khoản" ở trang web:
 ------------
 Mục "Chọn việc":
     - Tick các làn muốn cày. Mặc định bật: đề, video, audio, tài liệu, ebook,
-      lab, sim (games và "luyện tập" mặc định tắt).
+      lab, sim (riêng "luyện tập" mặc định tắt).
     - "Số mục mỗi làn": 0 = làm hết những gì còn lại.
     - "Phút tối đa", "Dừng khi +💎", "Dừng khi +point": 0 = không giới hạn.
     - Worker: để 2–4 ở phòng máy đông; 1 khi muốn thử/chậm mà chắc.
@@ -55,7 +55,6 @@ Mục "Chọn việc":
     audio          : +10…+16💎
     tài liệu/ebook : +14…+15💎 +5pt
     lab/thí nghiệm : +10💎 +5pt (lab đã nhận thưởng rồi thì 0)
-    games          : 0💎 (server chỉ thưởng khi người thật chơi)
 
 Tool tự bỏ qua bài đã làm: nó đọc tiến độ trên server (trang đã đọc, clip đã
 xem, lab đã earn) và ghi lại trong data\state-<mã>.json.
