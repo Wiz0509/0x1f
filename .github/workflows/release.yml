@@ -13,6 +13,7 @@ on:
       - selfcheck.py
       - chay.bat
       - HDSD.txt
+      - .gitattributes
       - .github/workflows/release.yml
   workflow_dispatch:
 

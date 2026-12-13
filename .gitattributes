@@ -1,0 +1,3 @@
+# Build Windows phải cho ra đúng byte như repo: .py dùng LF, .bat bắt buộc CRLF.
+* text=auto eol=lf
+*.bat text eol=crlf
