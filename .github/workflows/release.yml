@@ -1,0 +1,47 @@
+name: dong-goi-portable
+
+# Đẩy tag v* là tự tạo release kèm dlib-tool-win64.zip (Python nhúng sẵn).
+# File zip chứa: python\ (embeddable), dlib_tool.py, selfcheck.py, chay.bat, README.md
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PY_VER: "3.12.10"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tải Python embeddable (amd64)
+        shell: pwsh
+        run: |
+          $u = "https://www.python.org/ftp/python/$env:PY_VER/python-$env:PY_VER-embed-amd64.zip"
+          Invoke-WebRequest $u -OutFile py.zip
+          Expand-Archive py.zip -DestinationPath python
+          # ._pth mặc định đã có "." (thư mục cạnh python.exe) -> import được dlib_tool/selfcheck
+          $pth = Get-ChildItem python\python*._pth | Select-Object -First 1
+          if (-not (Select-String -Path $pth -Pattern '^\.$' -Quiet)) { Add-Content $pth '.' }
+
+      - name: Ghép bộ chạy
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out\dlib-tool-win64 | Out-Null
+          Copy-Item python out\dlib-tool-win64\python -Recurse
+          Copy-Item dlib_tool.py,selfcheck.py,chay.bat,README.md out\dlib-tool-win64\
+          Compress-Archive -Path out\dlib-tool-win64 -DestinationPath dlib-tool-win64.zip
+
+      - name: Đăng release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME } else { "portable-" + (Get-Date -Format yyyyMMdd) }
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) { gh release create $tag --title $tag --generate-notes }
+          gh release upload $tag dlib-tool-win64.zip --clobber

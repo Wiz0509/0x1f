@@ -1,0 +1,6 @@
+# Không bao giờ đẩy lên git: tài khoản, tiến độ, rác Python
+data/
+state-*.json
+*.tmp
+__pycache__/
+*.pyc
