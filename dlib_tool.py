@@ -147,6 +147,7 @@ class Http:
         self.lock = threading.RLock()
         self.gap = float(os.environ.get("DLIB_GAP") or 0.15)
         self.slow = 0.0
+        self.next_ok = 0.0  # mốc được phép gửi request kế tiếp (toàn cục)
         self.n = 0          # số request đã gửi
         self.nbytes = 0     # byte response đã nhận
 
@@ -166,10 +167,18 @@ class Http:
         self.local.c = None
 
     def wait(self):
+        """Giãn nhịp TOÀN CỤC: N worker không làm tăng số request/giây."""
         with self.lock:
             d = self.gap + self.slow
-        if d > 0:
-            time.sleep(d)
+            now = time.time()
+            if now < self.next_ok:
+                delay = self.next_ok - now
+                self.next_ok += d
+            else:
+                delay = d
+                self.next_ok = now + d
+        if delay > 0:
+            time.sleep(delay)
 
     def penalize(self, secs=0.0):
         with self.lock:
@@ -188,8 +197,9 @@ class Http:
                 c.request(m, API + path, body=data, headers=headers(data is not None, tok))
                 r = c.getresponse()
                 raw = r.read().decode("utf-8", "ignore")
-                self.n += 1
-                self.nbytes += len(raw)
+                with self.lock:
+                    self.n += 1
+                    self.nbytes += len(raw)
                 ra = r.getheader("Retry-After")
                 try:
                     payload = json.loads(raw) if raw else {}
@@ -306,15 +316,31 @@ def load_state():
         pass
 
 
-def save_state():
+_LAST_SAVE = [0.0]
+
+
+def save_state(force=False):
     with LOCK:
         STATE["updated"] = int(time.time())
+        now = time.time()
+        # Trong lúc job chạy: gộp ghi (mỗi mục gọi 1-3 lần, STATE ngày càng lớn).
+        if not force and JOB["running"] and now - _LAST_SAVE[0] < 0.5:
+            return
+        _LAST_SAVE[0] = now
         os.makedirs(DATA, exist_ok=True)
         path = state_file()
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(STATE, f, ensure_ascii=False)
-        os.replace(tmp, path)
+        try:
+            os.replace(tmp, path)
+        except OSError:                 # Termux /sdcard (FUSE) không rename được
+            with open(path, "w") as f:
+                json.dump(STATE, f, ensure_ascii=False)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def should_try(lane, key):
@@ -424,7 +450,8 @@ def feed(path, size=100):
                     seen.add(rid)
                     yield r
         pg = pay.get("pagination") or {}
-        if not batch or page >= (pg.get("totalPages") or 1):
+        total = pg.get("totalPages") or 0
+        if not batch or (total and page >= total):
             return
         page += 1
 
@@ -493,7 +520,7 @@ def credit_call(path, body=None):
 
 def ok_or_pending(s, data, dd):
     """Xong thật hay mới lỗi tạm thời? Lỗi mạng/5xx => pending (để lần sau làm tiếp)."""
-    earnt = bool((data or {}).get("earnt"))
+    earnt = bool(data.get("earnt")) if isinstance(data, dict) else False
     return (dd > 0 or earnt, s not in (200, 201))
 
 
@@ -554,8 +581,8 @@ def one_doc(lane, default_rtype, it):
         s, _ = HTTP.call("/resources/progression",
                          progression_body(rid, page, pages, rtype))
         if s not in (200, 201):
-            mark_done(lane, rid, False, pages=pages, status=s, pending=True, rtype=rtype,
-                      title=it["title"], error="progression %s" % s)
+            mark_attempt(lane, rid, False, pages=pages, status=s, rtype=rtype,
+                         title=it["title"], error="progression %s" % s)
             save_state()
             step()
             log(lane, mask(rid), "lỗi trang", page, s)
@@ -564,7 +591,7 @@ def one_doc(lane, default_rtype, it):
     for attempt in range(CREDIT_TRIES):
         if STOP.is_set():
             return
-        need = max(MIN_READ, pages * PAGE_SLEEP * learned())
+        need = max(MIN_READ, pages * PAGE_SLEEP) * learned()
         left = need - (time.time() - t0)
         if left > 0:
             STOP.wait(left)
@@ -858,8 +885,9 @@ def build_answers(data, keep=1.0, rng=random):
                 q["answer_value"] = str(a.get("answer_name") or a.get("answer_no") or "")
             elif qt == 9:
                 vals = [bool(a.get("answer_iscorrect")) for a in ans]
-                if vals:
-                    vals[rng.randrange(len(vals))] = not vals[rng.randrange(len(vals))]
+                if vals:                       # lật đúng 1 vị trí => chắc chắn sai
+                    j = rng.randrange(len(vals))
+                    vals[j] = not vals[j]
                 q["answer_value"] = vals
             else:
                 q["answer_value"] = bad[0].get("answer_no") if bad else 0
@@ -1044,7 +1072,7 @@ def run_job(cfg):
                    reason=JOB["reason"] or "xong")
     log("XONG +%d💎 +%dpt | tổng %d💎 %dpt | %d request, %.1f KB"
         % (d1 - d0, p1 - p0, d1, p1, HTTP.n, HTTP.nbytes / 1024.0))
-    save_state()
+    save_state(force=True)
 
 
 def start_job(lanes, minutes=0, diamond=0, points=0, workers_n=DEFAULT_WORKERS,
@@ -1474,6 +1502,7 @@ def cli():
     _load_accounts()
 
     if a.cmd == "selftest":
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import selfcheck
         return selfcheck.main()
     if a.cmd == "login":

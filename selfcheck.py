@@ -13,7 +13,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-os.environ.setdefault("DLIB_DATA", tempfile.mkdtemp(prefix="dlib-selfcheck-"))
+os.environ["DLIB_DATA"] = tempfile.mkdtemp(prefix="dlib-selfcheck-")  # ép sang thư mục tạm, không bao giờ đụng data thật
 
 import dlib_tool as T  # noqa: E402
 
@@ -747,6 +747,92 @@ def test_practice_mot_profile_moi_lan():
     eq("1 lần profile đầu + 1 mỗi lần nộp = 3", calls.count("/my/profile"), 3)
 
 
+def test_throttle_toan_cuc():
+    print("throttle: worker không làm tăng nhịp gửi (gap toàn cục)")
+    h = T.Http()
+    h.gap, h.slow, h.next_ok = 0.05, 0.0, 0.0
+    ts = []
+    t0 = time.time()
+
+    def one():
+        h.wait()
+        ts.append(time.time() - t0)
+
+    th = [threading.Thread(target=one) for _ in range(4)]
+    for t in th:
+        t.start()
+    for t in th:
+        t.join()
+    ts.sort()
+    check("4 request không dồn cục: mốc cuối >= 0,12s", ts[-1] >= 0.12, ts)
+    check("request đầu phải chờ đúng gap", ts[0] >= 0.04, ts)
+    check("không bị chậm bất thường", ts[-1] < 0.6, ts)
+
+
+def test_type9_lam_sai_that():
+    print("quest_type=9: câu cố ý sai phải thật sự sai")
+    def q():
+        return {"quest_type": 9, "answers": [
+            {"answer_no": i, "answer_iscorrect": i == 0} for i in range(4)]}
+    counts = set()
+    for i in range(200):
+        out = T.build_answers({"questions": [q(), q()]}, keep=0.5, rng=random.Random(i))
+        vals = [x["answer_value"] for x in out["questions"]]
+        counts.add(sum(1 for v in vals if v != [True, False, False, False]))
+    eq("mỗi lần đúng 1/2 câu sai thật", counts, {1})
+
+
+def test_feed_thieu_totalpages():
+    print("feed: thiếu totalPages vẫn tải tới khi hết batch")
+    pages = []
+
+    def fake(path, body=None, method=None):
+        pages.append(path)
+        n = len(pages)
+        batch = [{"resources": [{"resource_id": "p%d" % n}]}] if n <= 3 else []
+        return 200, {"data": {"data": batch}}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    try:
+        out = list(T.feed("/home/tailieu/get-all"))
+    finally:
+        T.HTTP.call = real
+    eq("lấy đủ 3 trang", [r["resource_id"] for r in out], ["p1", "p2", "p3"])
+
+
+def test_one_test_that():
+    print("one_test: đề 15 câu, ngưỡng 9-10 -> ok và điểm trong ngưỡng")
+    def q(i):
+        return {"quest_type": 0, "answers": [
+            {"answer_no": j, "answer_iscorrect": j == 0} for j in range(4)]}
+    diamonds = {"d": 0}
+
+    def fake(path, body=None, method=None):
+        if path.startswith("/tests/get/"):
+            return 200, {"data": {"test_id": "t1", "questions": [q(i) for i in range(15)]}}
+        if path == "/tests/submit":
+            diamonds["d"] += 45
+            return 200, {"data": {"earnt": True}}
+        if path == "/my/profile":
+            return 200, {"data": {"member_numdiamond": diamonds["d"], "member_numpoint": 0}}
+        return 200, {"data": {}}
+
+    real = (T.HTTP.call, T.CFG)
+    T.HTTP.call = fake
+    T.CFG = {"score": (9.0, 10.0), "workers": 1, "lanes": {}, "minutes": 0,
+             "diamond": 0, "points": 0}
+    T.PROFILE["t"] = 0.0
+    try:
+        T.one_test({"rid": "r1", "title": "t"})
+    finally:
+        T.HTTP.call, T.CFG = real
+    rec = T.STATE["lanes"]["tests"]["r1"]
+    eq("ghi ok", rec["ok"], True)
+    check("điểm trong ngưỡng 9-10", 9.0 <= rec["score"] <= 10.0, rec["score"])
+    eq("💎 nhận đúng", rec["diamond"], 45)
+
+
 def main():
     print("selfcheck dlib_tool v%s — du lieu tam: %s" % (T.VERSION, T.DATA))
     for fn in (test_build_answers, test_build_answers_fail, test_clamp_workers, test_mask,
@@ -767,7 +853,9 @@ def main():
                test_settle_giam_dan, test_lab_da_earn_khong_ghi_ok,
                test_lab_co_diem_thi_ok, test_diem_de_ngau_nhien,
                test_nop_de_co_cau_sai, test_feed_lazy,
-               test_practice_mot_profile_moi_lan):
+               test_practice_mot_profile_moi_lan, test_throttle_toan_cuc,
+               test_type9_lam_sai_that, test_feed_thieu_totalpages,
+               test_one_test_that):
         fn()
     print()
     if FAILED:

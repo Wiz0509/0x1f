@@ -31,5 +31,5 @@ if not defined PY (
 )
 
 echo UI: http://127.0.0.1:%PORT%   ^(Ctrl+C để dừng^)
-%PY% dlib_tool.py serve --host %HOST% --port %PORT%
+"%PY%" dlib_tool.py serve --host %HOST% --port %PORT%
 pause

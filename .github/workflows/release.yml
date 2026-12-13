@@ -1,7 +1,7 @@
 name: dong-goi-portable
 
 # Đẩy tag v* là tự tạo release kèm dlib-tool-win64.zip (Python nhúng sẵn).
-# File zip chứa: python\ (embeddable), dlib_tool.py, selfcheck.py, chay.bat, README.md
+# File zip chứa: python\ (embeddable), dlib_tool.py, selfcheck.py, chay.bat, .README.md
 on:
   push:
     tags: ["v*"]
@@ -24,7 +24,7 @@ jobs:
           $u = "https://www.python.org/ftp/python/$env:PY_VER/python-$env:PY_VER-embed-amd64.zip"
           Invoke-WebRequest $u -OutFile py.zip
           Expand-Archive py.zip -DestinationPath python
-          # ._pth mặc định đã có "." (thư mục cạnh python.exe) -> import được dlib_tool/selfcheck
+          # ._pth mặc định có "." = thư mục chứa python.exe; script ở thư mục cha nên dlib_tool tự chèn sys.path khi selftest
           $pth = Get-ChildItem python\python*._pth | Select-Object -First 1
           if (-not (Select-String -Path $pth -Pattern '^\.$' -Quiet)) { Add-Content $pth '.' }
 
@@ -33,7 +33,7 @@ jobs:
         run: |
           New-Item -ItemType Directory out\dlib-tool-win64 | Out-Null
           Copy-Item python out\dlib-tool-win64\python -Recurse
-          Copy-Item dlib_tool.py,selfcheck.py,chay.bat,README.md out\dlib-tool-win64\
+          Copy-Item dlib_tool.py,selfcheck.py,chay.bat,.README.md out\dlib-tool-win64\
           Compress-Archive -Path out\dlib-tool-win64 -DestinationPath dlib-tool-win64.zip
 
       - name: Đăng release
