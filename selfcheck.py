@@ -17,6 +17,9 @@ os.environ["DLIB_DATA"] = tempfile.mkdtemp(prefix="dlib-selfcheck-")  # ép sang
 
 import dlib_tool as T  # noqa: E402
 
+if hasattr(sys.stdout, "reconfigure"):      # Windows: cp1252 không in được 💎/dấu
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 T.MIN_READ = 0          # test không được ngủ 75s
 T.PAGE_SLEEP = 0        # ... cũng không ngủ 1,05s/trang
 
@@ -142,7 +145,10 @@ def test_state_atomic_and_permission():
         T.ACCT["active"] = "8000000001"
     T._save_accounts()
     mode = stat.S_IMODE(os.stat(T.ACCOUNTS_FILE).st_mode)
-    eq("accounts.json là 0600", mode, 0o600)
+    if os.name == "nt":                 # Windows: chmod chỉ bật/tắt read-only
+        check("accounts.json ghi được và không read-only", os.access(T.ACCOUNTS_FILE, os.W_OK))
+    else:
+        eq("accounts.json là 0600", mode, 0o600)
     with open(T.ACCOUNTS_FILE) as f:
         saved = json.load(f)
     eq("lưu đúng tài khoản", sorted(saved["accounts"]), ["8000000001"])
