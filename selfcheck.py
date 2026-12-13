@@ -866,6 +866,21 @@ def test_dung_khi_da_bam():
     eq("không gửi request nào", calls, [])
 
 
+def test_earnt_khong_cong_gi():
+    print("earnt mà 0 điểm: ghi skipped, không đếm xong; point-only vẫn tính")
+    T.mark_result("videos", "v-earn", 200, {"data": {"earnt": True}}, 0, 0, title="t")
+    rec = T.STATE["lanes"]["videos"]["v-earn"]
+    eq("không đếm là xong", rec["ok"], False)
+    eq("ghi lý do", rec.get("skipped"), "đã-earn")
+    eq("không thử lại", T.should_try("videos", "v-earn"), False)
+    T.mark_result("videos", "v-pt", 200, {"data": {"earnt": True}}, 0, 5, title="t")
+    rec = T.STATE["lanes"]["videos"]["v-pt"]
+    eq("point-only vẫn ok", rec["ok"], True)
+    eq("ghi point", rec["point"], 5)
+    T.mark_result("videos", "v-err", 500, {}, 0, 0, title="t")
+    eq("lỗi thì còn pending", T.should_try("videos", "v-err"), True)
+
+
 def main():
     print("selfcheck dlib_tool v%s — du lieu tam: %s" % (T.VERSION, T.DATA))
     for fn in (test_build_answers, test_build_answers_fail, test_clamp_workers, test_mask,
@@ -888,7 +903,7 @@ def main():
                test_nop_de_co_cau_sai, test_feed_lazy,
                test_practice_mot_profile_moi_lan, test_throttle_toan_cuc,
                test_type9_lam_sai_that, test_feed_thieu_totalpages,
-               test_one_test_that, test_dung_khi_da_bam):
+               test_one_test_that, test_dung_khi_da_bam, test_earnt_khong_cong_gi):
         fn()
     print()
     if FAILED:

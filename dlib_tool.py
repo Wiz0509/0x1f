@@ -519,6 +519,21 @@ def credit_call(path, body=None):
     return s, d, after[0] - before[0], after[1] - before[1]
 
 
+def mark_result(lane, key, s, d, dd, dp, **extra):
+    """Ghi kết quả 1 lần kết thúc.
+
+    `earnt` mà không cộng gì = server bảo đã nhận trước đó -> ghi skipped, KHÔNG
+    đếm là "xong" và không thử lại vô ích.
+    """
+    earnt = isinstance(d, dict) and bool((d.get("data") or {}).get("earnt"))
+    if dd or dp:
+        mark_attempt(lane, key, True, status=s, diamond=dd, point=dp, **extra)
+    elif earnt and s in (200, 201):
+        mark_done(lane, key, False, skipped="đã-earn", status=s, diamond=0, point=0, **extra)
+    else:
+        mark_attempt(lane, key, False, status=s, diamond=dd, point=dp, **extra)
+
+
 def ok_or_pending(s, data, dd):
     """Xong thật hay mới lỗi tạm thời? Lỗi mạng/5xx => pending (để lần sau làm tiếp)."""
     earnt = bool(data.get("earnt")) if isinstance(data, dict) else False
@@ -603,13 +618,21 @@ def one_doc(lane, default_rtype, it):
         s, d, dd, dp = credit_call("/resources/done-reading",
                                    {"resource_id": rid, "resource_type": rtype})
         msg = str((d or {}).get("message") or "") if isinstance(d, dict) else ""
-        if dd > 0 or dp > 0 or (s in (200, 201) and (d.get("data") or {}).get("earnt")):
+        if dd > 0 or dp > 0:
             settle()
             mark_done(lane, rid, True, pages=pages, status=s, diamond=dd, point=dp,
                       rtype=rtype, title=it["title"])
             save_state()
             step()
             log(lane, mask(rid), "%d trang" % pages, "OK", "+%d💎" % dd, it["title"][:30])
+            return
+        if (dd == 0 and dp == 0 and s in (200, 201)
+                and (d.get("data") or {}).get("earnt")):
+            mark_done(lane, rid, False, pages=pages, status=s, skipped="đã-earn",
+                      rtype=rtype, title=it["title"])
+            save_state()
+            step()
+            log(lane, mask(rid), "đã nhận trước đó", it["title"][:30])
             return
         if s == 404:
             mark_done(lane, rid, False, pages=pages, status=s, rtype=rtype,
@@ -655,6 +678,8 @@ def lane_videos(limit):
 
 
 def one_video(it):
+    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
+        return
     vid, rid = it["vid"], it["rid"]
     ticks = max(1, min(100, int(TICKS)))
     for i in range(1, ticks + 1):
@@ -664,8 +689,8 @@ def one_video(it):
                                              "duration": int(1200 * i / ticks),
                                              "progress": int(100 * i / ticks)})
     s, d, dd, dp = credit_call("/videos/done-watch", {"video_id": vid})
-    ok, _ = ok_or_pending(s, d.get("data") if isinstance(d, dict) else {}, dd)
-    mark_attempt("videos", vid, ok, status=s, diamond=dd, point=dp, title=it["title"])
+    ok = bool(dd or dp)
+    mark_result("videos", vid, s, d, dd, dp, title=it["title"])
     save_state()
     step()
     log("video", mask(vid), "OK" if ok else "FAIL", "+%d💎" % dd, it["title"][:34])
@@ -702,6 +727,8 @@ def lane_audio(limit):
 
 
 def one_audio(it):
+    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
+        return
     aid, rid, secs = it["aid"], it["rid"], it["secs"]
     ticks = max(1, min(int(secs) // 30, TICKS))
     for i in range(1, ticks + 1):
@@ -712,9 +739,8 @@ def one_audio(it):
                                             "progress": "%.6f" % (100.0 * i / ticks)})
     s, d, dd, dp = credit_call("/audios/done-watch",
                                {"audio_id": aid, "duration": int(round(secs))})
-    ok, _ = ok_or_pending(s, d.get("data") if isinstance(d, dict) else {}, dd)
-    mark_attempt("audio", aid, ok, status=s, diamond=dd, point=dp,
-                 duration=int(secs), title=it["title"])
+    ok = bool(dd or dp)
+    mark_result("audio", aid, s, d, dd, dp, duration=int(secs), title=it["title"])
     save_state()
     step()
     log("audio", mask(aid), "OK" if ok else "FAIL", "+%d💎" % dd, it["title"][:34])
@@ -739,16 +765,16 @@ GAME_TYPE = {1: "matching", 2: "quiz", 3: "quiz2", 4: "quiz3", 5: "quiz4"}
 
 
 def one_game(it):
+    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
+        return
     rid = it["rid"]
     body = {"resource_id": rid, "isCompleted": True, "correctArray": [], "incorrectArray": [],
             "inCorrectArray": [], "numCorrect": 0, "numSkip": 0,
             "type": GAME_TYPE.get(it.get("game_type"), "quiz"),
             "earntDiamond": 0, "earntHp": 0, "isEarnt": False}
     s, d, dd, dp = credit_call("/games/submit/point", body)
-    data = d.get("data") if isinstance(d, dict) else {}
-    ok, _ = ok_or_pending(s, data or {}, dd)
-    ok = ok or bool((data or {}).get("isEarnt"))
-    mark_attempt("games", rid, ok, status=s, diamond=dd, point=dp, title=it["title"])
+    ok = bool(dd or dp)
+    mark_result("games", rid, s, d, dd, dp, title=it["title"])
     save_state()
     step()
     log("game", mask(rid), "OK" if ok else "FAIL", "+%d💎" % dd, it["title"][:34])
@@ -789,15 +815,9 @@ def one_lab(lane, it):
     """
     if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
         return
-    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
-        return
-    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
-        return
-    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
-        return
     rid = it["rid"]
     labs = detail(rid).get("labs") or []
-    gain, bad, earned = 0, False, 0
+    gain, pt, bad, earned = 0, 0, False, 0
     for lab in labs:
         lid = lab.get("lab_id") if isinstance(lab, dict) else lab
         if not lid or STOP.is_set():
@@ -810,21 +830,24 @@ def one_lab(lane, it):
         wait = min(180.0, float(info.get("time") or 0))
         if wait > 0:
             STOP.wait(wait)
-        s2, _, dd, _ = credit_call("/resources/lab/done",
-                                   {"resource_id": info.get("resource_id") or rid,
-                                    "lab_id": info.get("lab_id") or lid})
+        s2, _, dd, dp = credit_call("/resources/lab/done",
+                                    {"resource_id": info.get("resource_id") or rid,
+                                     "lab_id": info.get("lab_id") or lid})
         gain += dd
+        pt += dp
         bad = bad or s2 not in (200, 201)
-    if gain > 0:
-        mark_attempt(lane, rid, True, labs=len(labs), diamond=gain, title=it["title"])
+    if gain > 0 or pt > 0:
+        mark_attempt(lane, rid, True, labs=len(labs), diamond=gain, point=pt,
+                     title=it["title"])
     elif bad:
-        mark_attempt(lane, rid, False, labs=len(labs), diamond=gain, title=it["title"])
+        mark_attempt(lane, rid, False, labs=len(labs), diamond=gain, point=pt,
+                     title=it["title"])
     else:                       # không còn gì để ăn: đóng lại, đừng đếm là "ok"
-        mark_done(lane, rid, False, labs=len(labs), diamond=0,
+        mark_done(lane, rid, False, labs=len(labs), diamond=0, point=0,
                   skipped="đã-earn" if earned else "không-có-lab", title=it["title"])
     save_state()
     step()
-    log(lane, mask(rid), "%d lab" % len(labs), "+%d💎" % gain, it["title"][:34])
+    log(lane, mask(rid), "%d lab" % len(labs), "+%d💎 +%dpt" % (gain, pt), it["title"][:34])
 
 
 # ------------------------------------------------------------------ luyện tập
@@ -948,6 +971,8 @@ def lane_tests(limit):
 
 
 def one_test(it):
+    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
+        return
     rid = it["rid"]
     s, d = HTTP.call("/tests/get/%s" % rid)
     data = dict((d.get("data") or {}) if s == 200 else {})
