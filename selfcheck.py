@@ -554,8 +554,8 @@ def test_status_shape():
         s = T.status()
     finally:
         T.HTTP.call = real
-    for k in ("diamond", "point", "doc_watch", "video_watch", "running", "lane",
-              "done", "total", "gain", "log", "accounts"):
+    for k in ("diamond", "point", "doc_watch", "video_watch", "running", "stopping",
+              "lane", "done", "total", "gain", "log", "accounts"):
         check("có trường %s" % k, k in s)
     eq("diamond đọc đúng", s["diamond"], 10)
 

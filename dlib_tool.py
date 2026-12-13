@@ -1125,7 +1125,7 @@ def run_job(cfg):
     d1, p1, _, _ = profile(True)
     with LOCK:
         JOB.update(running=False, lane="", gain=[d1 - d0, p1 - p0],
-                   reason=JOB["reason"] or "xong")
+                   reason=JOB["reason"] or ("đã dừng" if STOP.is_set() else "xong"))
     log("XONG +%d💎 +%dpt | tổng %d💎 %dpt | %d request, %.1f KB"
         % (d1 - d0, p1 - p0, d1, p1, HTTP.n, HTTP.nbytes / 1024.0))
     save_state(force=True)
@@ -1351,7 +1351,8 @@ def status():
     d, p, w, vw = profile()
     with LOCK:
         return {"logged_in": bool(token()), "diamond": d, "point": p, "doc_watch": w,
-                "video_watch": vw, "running": JOB["running"], "lane": JOB["lane"],
+                "video_watch": vw, "running": JOB["running"],
+                "stopping": JOB.get("stopping", False), "lane": JOB["lane"],
                 "done": JOB["done"], "total": JOB["total"], "gain": JOB["gain"],
                 "reason": JOB["reason"],
                 "elapsed": int(time.time() - JOB["t0"]) if JOB["running"] else 0,
