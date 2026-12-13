@@ -1,8 +1,9 @@
 name: dong-goi-portable
 
-# Đẩy tag v* (hoặc bấm Run workflow) là tạo release kèm dlib-tool-win64.zip:
-# python\ (embeddable, không cần cài Python) + dlib_tool.py + selfcheck.py
-# + chay.bat + HDSD.txt
+# Push lên main (khi đổi code/launcher/HDSD) hoặc tag v* hoặc bấm Run workflow
+# => tự test rồi tạo/cập nhật release kèm dlib-tool-win64.zip:
+#    python\ (embeddable, không cần cài Python) + dlib_tool.py + selfcheck.py
+#    + chay.bat + HDSD.txt
 on:
   push:
     tags: ["v*"]
@@ -19,7 +20,15 @@ permissions:
   contents: write
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4 (pin SHA)
+      - name: selfcheck (offline, 165 assert)
+        run: python3 selfcheck.py
+
   build:
+    needs: check
     runs-on: windows-latest
     env:
       PY_VER: "3.12.10"
@@ -36,10 +45,6 @@ jobs:
           # nên khi selftest nó tự chèn sys.path (không phụ thuộc ._pth).
           $pth = Get-ChildItem python\python*._pth | Select-Object -First 1
           if (-not (Select-String -Path $pth -Pattern '^\.$' -Quiet)) { Add-Content $pth '.' }
-
-      - name: Chặn code hỏng (selfcheck)
-        shell: pwsh
-        run: python selfcheck.py
 
       - name: Ghép bộ chạy
         shell: pwsh

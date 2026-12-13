@@ -64,7 +64,7 @@ LANES = {
 LOCK = threading.RLock()
 STOP = threading.Event()
 LOG = []
-JOB = {"running": False, "lane": "", "done": 0, "total": 0, "t0": 0.0,
+JOB = {"running": False, "stopping": False, "lane": "", "done": 0, "total": 0, "t0": 0.0,
        "d0": 0, "p0": 0, "gain": [0, 0], "reason": ""}
 
 
@@ -485,7 +485,7 @@ def done_pages(det):
 # ------------------------------------------------------------------ các làn
 
 def run_pool(todo, fn, workers):
-    if not todo:
+    if not todo or STOP.is_set():
         return
     with LOCK:
         JOB["total"] += len(todo)
@@ -530,6 +530,8 @@ def lane_docs(limit, rtype=1):
     src = "/home/ebooks/get-all" if rtype == 2 else "/home/tailieu/get-all"
     todo, scanned, skipped_since_save = [], 0, 0
     for r in feed(src):
+        if STOP.is_set():
+            break
         rid = r.get("resource_id")
         if not rid or not should_try(lane, rid):
             continue
@@ -570,6 +572,8 @@ def lane_docs(limit, rtype=1):
 
 def one_doc(lane, default_rtype, it):
     """Đọc hết trang rồi gọi kết thúc; không bỏ qua — 422 thì chờ lâu hơn và thử lại."""
+    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
+        return
     rid, pages = it["rid"], it["pages"]
     rtype = it.get("rtype") or default_rtype
     t0 = time.time()
@@ -626,6 +630,8 @@ def one_doc(lane, default_rtype, it):
 def lane_videos(limit):
     todo = []
     for r in feed("/home/videos/get-all"):
+        if STOP.is_set():
+            break
         rid = r.get("resource_id")
         if not rid:
             continue
@@ -668,6 +674,8 @@ def one_video(it):
 def lane_audio(limit):
     todo = []
     for r in feed("/home/podcasts/get-all"):
+        if STOP.is_set():
+            break
         rid = r.get("resource_id")
         if not rid:
             continue
@@ -715,6 +723,8 @@ def one_audio(it):
 def lane_games(limit):
     todo = []
     for r in feed("/games/home/get-all"):
+        if STOP.is_set():
+            break
         rid = r.get("resource_id")
         if rid and should_try("games", rid):
             todo.append({"rid": rid, "title": r.get("resource_title", ""),
@@ -747,6 +757,8 @@ def one_game(it):
 def lane_labs(limit):
     todo = []
     for r in HTTP.call("/home/resources")[1].get("data", {}).get("lab") or []:
+        if STOP.is_set():
+            break
         rid = r.get("resource_id")
         if rid and should_try("labs", rid):
             todo.append({"rid": rid, "title": r.get("resource_title", "")})
@@ -759,6 +771,8 @@ def lane_labs(limit):
 def lane_sims(limit):
     todo = []
     for r in feed("/home/thi-nghiem-ao/get-all"):
+        if STOP.is_set():
+            break
         rid = r.get("resource_id")
         if rid and should_try("sims", rid):
             todo.append({"rid": rid, "title": r.get("resource_title", "")})
@@ -773,6 +787,14 @@ def one_lab(lane, it):
 
     Bỏ qua bước chờ này là mất thưởng (diamond_earn/point_earn), đúng như lần đầu.
     """
+    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
+        return
+    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
+        return
+    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
+        return
+    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
+        return
     rid = it["rid"]
     labs = detail(rid).get("labs") or []
     gain, bad, earned = 0, False, 0
@@ -817,10 +839,14 @@ def find_practice():
         return cached[0], cached[1]
     for src, kind in (("/home/podcasts/get-all", "audio"), ("/home/videos/get-all", "video")):
         for r in feed(src, 30):
+            if STOP.is_set():
+                return None, None
             rid = r.get("resource_id")
             det = detail(rid)
             clips = (det.get("videos") if kind == "video" else det.get("items")) or []
             for c in clips:
+                if STOP.is_set():
+                    return None, None
                 if c.get("practice_id"):
                     STATE["practice"]["target"] = [c["practice_id"], rid]
                     STATE["practice"]["from"] = kind
@@ -910,6 +936,8 @@ def lane_tests(limit):
     """Đề trắc nghiệm công khai: /tests/get/{id}?dev=1 -> /tests/submit."""
     todo = []
     for r in feed("/home/tests/get-all"):
+        if STOP.is_set():
+            break
         rid = r.get("resource_id")
         if rid and should_try("tests", rid):
             todo.append({"rid": rid, "title": r.get("resource_title", "")})
@@ -1021,6 +1049,8 @@ CFG = {"lanes": {}, "minutes": 0, "diamond": 0, "points": 0, "workers": DEFAULT_
 
 def env_score():
     """DLIB_TEST_SCORE="9-10" (he 10)."""
+    if STOP.is_set():                 # đã bấm Dừng: đừng ghi state/gửi request
+        return
     a = (os.environ.get("DLIB_TEST_SCORE") or "9-10").replace(",", "-").split("-")
     return parse_score(a[0], a[1] if len(a) > 1 else a[0])
 
@@ -1050,7 +1080,7 @@ def run_job(cfg):
     CFG = cfg
     STOP.clear()
     with LOCK:
-        JOB.update(running=True, lane="", done=0, total=0, t0=time.time(),
+        JOB.update(running=True, stopping=False, lane="", done=0, total=0, t0=time.time(),
                    reason="", gain=[0, 0])
     d0, p0, _, _ = profile(True)
     JOB["d0"], JOB["p0"] = d0, p0
@@ -1227,8 +1257,8 @@ async function tick(){
  try{const s=await j('/api/status');
   $('d').textContent=s.diamond;$('p').textContent=s.point;$('w').textContent=s.doc_watch;$('vw').textContent=s.video_watch;
   $('who').textContent=s.code?(s.name+' · '+s.code+(s.school?' · '+s.school:'')):'chưa có tài khoản';
-  $('start').disabled=s.running;$('stop').disabled=!s.running;
-  let st=s.running?('đang chạy · '+(s.lane||'…')+' · '+s.elapsed+'s'):(s.reason?('xong · '+s.reason):'idle');
+  $('start').disabled=s.running||s.stopping;$('stop').disabled=!s.running||s.stopping;
+  let st=s.stopping?'đang dừng…':(s.running?('đang chạy · '+(s.lane||'…')+' · '+s.elapsed+'s'):(s.reason?('xong · '+s.reason):'idle'));
   if(s.running&&s.total)st+=' · '+s.done+'/'+s.total;
   $('stat').textContent=st;
   $('bar').style.width=(s.total?Math.min(100,100*s.done/s.total):0)+'%';
@@ -1481,6 +1511,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"ok": ok, "error": "" if ok else msg})
         if self.path == "/api/stop":
             STOP.set()
+            JOB["stopping"] = True
             return self._send(200, {"ok": True})
         self._send(404, {"error": "không có"})
 

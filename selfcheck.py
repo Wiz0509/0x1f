@@ -590,6 +590,8 @@ def test_api_guard():
                   headers={"Content-Type": "application/json"})
         r = c.getresponse()
         eq("JSON POST được 200", r.status, 200)
+        check("đã bật cờ đang dừng", T.JOB.get("stopping") is True)
+        T.JOB["stopping"] = False
         c.close()
         T.STOP.clear()
     finally:
@@ -844,6 +846,26 @@ def test_one_test_that():
     eq("💎 nhận đúng", rec["diamond"], 45)
 
 
+def test_dung_khi_da_bam():
+    print("bấm Dừng: worker thoát ngay, không ghi state/gửi request")
+    calls = []
+
+    def fake(path, body=None, method=None):
+        calls.append(path)
+        return 200, {"data": {}}
+
+    real = (T.HTTP.call, T.STOP.is_set)
+    T.HTTP.call = fake
+    T.STOP.set()
+    try:
+        T.one_doc("docs", 1, {"rid": "x", "pages": 3, "from": 0, "title": "t"})
+        T.one_video({"vid": "v", "rid": "r"})
+    finally:
+        T.HTTP.call = real
+        T.STOP.clear()
+    eq("không gửi request nào", calls, [])
+
+
 def main():
     print("selfcheck dlib_tool v%s — du lieu tam: %s" % (T.VERSION, T.DATA))
     for fn in (test_build_answers, test_build_answers_fail, test_clamp_workers, test_mask,
@@ -866,7 +888,7 @@ def main():
                test_nop_de_co_cau_sai, test_feed_lazy,
                test_practice_mot_profile_moi_lan, test_throttle_toan_cuc,
                test_type9_lam_sai_that, test_feed_thieu_totalpages,
-               test_one_test_that):
+               test_one_test_that, test_dung_khi_da_bam):
         fn()
     print()
     if FAILED:
