@@ -1125,10 +1125,11 @@ h2{font-size:12px;color:var(--mut);margin:0 0 10px;text-transform:uppercase;lett
 header{display:flex;gap:10px;align-items:baseline;margin-bottom:14px;flex-wrap:wrap}
 header .sub{color:var(--mut);font-size:12px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px}
-.tiles{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin-bottom:10px}
-.tile{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px}
-.tile b{display:block;font-size:20px;font-variant-numeric:tabular-nums;font-weight:600}
-.tile span{font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:8px;background:#101317;margin:0 0 10px}
+.stats>div{padding:7px 9px;border-right:1px solid var(--line);min-width:0}
+.stats>div:last-child{border-right:0}
+.stats b{display:block;font-size:17px;font-variant-numeric:tabular-nums;font-weight:600;overflow:hidden;text-overflow:ellipsis}
+.stats span{font-size:10px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em}
 input,select{background:#0b0d10;border:1px solid var(--line);color:var(--fg);border-radius:8px;padding:8px;font-size:14px;width:100%}
 button{border:1px solid var(--line);background:#1b1f26;color:var(--fg);border-radius:8px;padding:9px 14px;font-size:14px;cursor:pointer}
 button.primary{background:#2f3a4a;border-color:#3c4a5e}
@@ -1140,7 +1141,7 @@ button:disabled{opacity:.4;cursor:default}
 .lane input[type=checkbox]{width:17px;height:17px;flex:none;accent-color:#6b7c95}
 .lane input[type=number]{width:70px;flex:none;text-align:right;padding:6px}
 .lanes{display:grid;grid-template-columns:1fr;gap:6px}
-@media(min-width:640px){.lanes{grid-template-columns:1fr 1fr}.tiles{grid-template-columns:repeat(4,1fr)}}
+@media(min-width:640px){.lanes{grid-template-columns:1fr 1fr}}
 .mut{color:var(--mut);font-size:12px}
 pre{background:#0b0d10;border:1px solid var(--line);border-radius:8px;padding:8px;height:210px;overflow:auto;margin:0;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;color:#c2c8d0}
 .bar{height:4px;background:#0b0d10;border:1px solid var(--line);border-radius:3px;overflow:hidden;flex:1;min-width:70px}
@@ -1154,14 +1155,13 @@ th{color:var(--mut);font-weight:500;font-size:11px;text-transform:uppercase}
 <header><h1>DLib K12</h1><span class="sub" id="who">chưa có tài khoản</span>
 <span class="sub" style="margin-left:auto" id="ver">v__VER__</span></header>
 
-<div class="tiles">
- <div class="tile"><span>Kim cương</span><b id="d">–</b></div>
- <div class="tile"><span>Point</span><b id="p">–</b></div>
- <div class="tile"><span>Đã đọc</span><b id="w">–</b></div>
- <div class="tile"><span>Đã xem</span><b id="vw">–</b></div>
-</div>
-
 <div class="card"><h2>Tài khoản</h2>
+ <div class="stats">
+  <div><span>Kim cương</span><b id="d">–</b></div>
+  <div><span>Point</span><b id="p">–</b></div>
+  <div><span>Đã đọc</span><b id="w">–</b></div>
+  <div><span>Đã xem</span><b id="vw">–</b></div>
+ </div>
  <div class="row"><select id="acct" style="flex:1"></select>
   <button id="use">Dùng</button><button id="del">Xoá</button></div>
  <div class="grid" style="margin-top:8px">
@@ -1182,8 +1182,8 @@ th{color:var(--mut);font-weight:500;font-size:11px;text-transform:uppercase}
   <div><label class="mut">Dừng khi +💎</label><input id="diamond" type="number" min="0" value="0"></div>
   <div><label class="mut">Dừng khi +point</label><input id="points" type="number" min="0" value="0"></div>
   <div><label class="mut">Điểm đề (hệ 10): từ–đến</label>
-   <div class="row"><input id="slo" type="number" min="0" max="10" step="0.25" value="9">
-   <input id="shi" type="number" min="0" max="10" step="0.25" value="10"></div></div>
+   <div class="row"><input id="slo" type="number" min="0" max="10" step="0.25" value="9" style="flex:1;width:auto;min-width:0">
+   <input id="shi" type="number" min="0" max="10" step="0.25" value="10" style="flex:1;width:auto;min-width:0"></div></div>
  </div>
  <div class="row" style="margin-top:10px"><button id="start" class="primary">Bắt đầu</button>
   <button id="stop">Dừng</button></div>

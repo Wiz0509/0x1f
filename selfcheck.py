@@ -528,6 +528,8 @@ def test_page_placeholder_and_no_secret():
     check("có nút bắt đầu", 'id="start"' in html)
     check("co canh bao worker cao", "16 worker" in html)
     check("có ghi chú không tự nộp bài", "không tự nộp" in html)
+    check("4 ô số nằm trong card Tài khoản", html.index('class="stats"') > html.index("Tài khoản"))
+    check("không còn khối tile riêng", 'class="tiles"' not in html)
 
     check("không nhúng bí mật", "password" not in html.lower() or "type=\"password\"" in html)
 
