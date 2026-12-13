@@ -1272,7 +1272,7 @@ const LB=__LABELS__;
 Object.entries(LB).forEach(([k,v])=>{
  const d=document.createElement('div');d.className='lane';
  d.innerHTML='<input type="checkbox" aria-label="'+esc(v)+'" id="u_'+k+'"'+((k!=='practice'&&k!=='games')?' checked':'')+
-  '><span class="nm">'+v+'</span><input type="number" id="l_'+k+'" min="0" value="0" title="0 = hết">';
+  '><span class="nm">'+v+'</span><input type="number" aria-label="Số mục làn '+esc(v)+'" id="l_'+k+'" min="0" value="0" title="0 = hết">';
  $('lanes').append(d);
 });
 let last='';
@@ -1282,7 +1282,7 @@ async function tick(){
  try{const s=await j('/api/status');
   $('d').textContent=s.diamond;$('p').textContent=s.point;$('w').textContent=s.doc_watch;$('vw').textContent=s.video_watch;
   $('who').textContent=s.code?(s.name+' · '+s.code+(s.school?' · '+s.school:'')):'chưa có tài khoản';
-  $('start').disabled=s.running||s.stopping||!s.code;$('stop').disabled=!s.running||s.stopping;
+  $('start').disabled=s.running||s.stopping||!s.logged_in;$('stop').disabled=!s.running||s.stopping;
   let st=s.stopping?'đang dừng…':(s.running?('đang chạy · '+(s.lane||'…')+' · '+s.elapsed+'s'):(s.reason?('xong · '+s.reason):'idle'));
   if(s.running&&s.total)st+=' · '+s.done+'/'+s.total;
   $('stat').textContent=st;
@@ -1366,7 +1366,7 @@ def status():
 def state_of(code):
     """Tiến độ đã ghi của 1 tài khoản (không đổi tài khoản đang dùng)."""
     try:
-        with open(os.path.join(DATA, "state-%s.json" % code)) as f:
+        with open(state_file(code)) as f:
             return json.load(f).get("lanes") or {}
     except (OSError, ValueError):
         return {}
@@ -1523,7 +1523,9 @@ class Handler(BaseHTTPRequestHandler):
                     ACCT["accounts"].pop(code, None)
                     if ACCT["active"] == code:
                         ACCT["active"] = next(iter(ACCT["accounts"]), "")
-                    try:                      # máy chung: đừng để lại lịch sử của em trước
+                    if not ACCT["accounts"]:
+                        PROFILE.update(t=0.0, v=(0, 0, 0, 0), info={})   # máy chung: không lộ tên cũ
+                    try:                      # ... và lịch sử đọc của em trước
                         os.remove(state_file(code))
                     except OSError:
                         pass
@@ -1542,7 +1544,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": False, "error": "Đang chạy, dừng trước đã"})
             with LOCK:
                 ACCT["accounts"], ACCT["active"] = {}, ""
-                for f in [ACCOUNTS_FILE] + glob.glob(os.path.join(DATA, "state-*.json")):
+                for f in ([ACCOUNTS_FILE] + glob.glob(os.path.join(DATA, "state-*.json"))
+                          + glob.glob(os.path.join(DATA, "*.tmp"))):
                     try:
                         os.remove(f)
                     except OSError:

@@ -892,15 +892,22 @@ def test_wipe_va_xoa_state():
             c.request("POST", path, body=json.dumps(body),
                       headers={"Content-Type": "application/json"})
             return c.getresponse().status
+        T.PROFILE.update(t=0.0, v=(0, 0, 0, 0),
+                         info={"name": "Nguyen Van A", "code": "8000000001"})
         eq("xoá 1 tài khoản -> 200", post("/api/use", {"code": "8000000001", "remove": True}), 200)
         check("state của tài khoản đã bị xoá", not os.path.exists(T.state_file("8000000001")))
+        eq("không còn lộ tên/mã của em trước", T.PROFILE["info"], {})
+        check("status không trả tên cũ", "name" not in T.status() or not T.status()["name"])
         with T.LOCK:
             T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t"}}
             T.ACCT["active"] = "8000000001"
         T._save_accounts()
         with open(T.state_file("8000000001"), "w") as f:
             json.dump({"lanes": {}}, f)
+        with open(T.ACCOUNTS_FILE + ".tmp", "w") as f:
+            f.write("{}")
         eq("xoá hết -> 200", post("/api/wipe", {}), 200)
+        check("file .tmp cũng bị xoá", not os.path.exists(T.ACCOUNTS_FILE + ".tmp"))
         eq("không còn tài khoản", T.ACCT["accounts"], {})
         check("accounts.json đã xoá", not os.path.exists(T.ACCOUNTS_FILE))
         eq("không còn state", glob.glob(os.path.join(T.DATA, "state-*.json")), [])
@@ -915,6 +922,18 @@ def test_state_file_chan_traversal():
     p = T.state_file("../../etc/passwd")
     check("nằm trong DATA", os.path.dirname(p) == T.DATA, p)
     check("tên file không chứa dấu /", os.sep not in os.path.basename(p), p)
+
+
+def test_state_of_dung_chung_state_file():
+    print("state_of đọc đúng đường dẫn đã lọc (không lệch với state_file)")
+    code = "a/b"
+    path = T.state_file(code)
+    with open(path, "w") as f:
+        json.dump({"lanes": {"docs": {"x": {"ok": True}}}}, f)
+    try:
+        eq("đọc được đúng file", T.state_of(code), {"docs": {"x": {"ok": True}}})
+    finally:
+        os.remove(path)
 
 
 def test_profile_khong_co_tai_khoan():
@@ -995,6 +1014,7 @@ def main():
                test_type9_lam_sai_that, test_feed_thieu_totalpages,
                test_one_test_that, test_dung_khi_da_bam, test_earnt_khong_cong_gi,
                test_wipe_va_xoa_state, test_state_file_chan_traversal,
+               test_state_of_dung_chung_state_file,
                test_profile_khong_co_tai_khoan, test_reauth_khi_401,
                test_watch_budget):
         fn()
