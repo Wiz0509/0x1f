@@ -30,6 +30,12 @@ from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+for _stream in (sys.stdout, sys.stderr):   # console Windows cp1252: đừng chết vì 💎/ký tự hiếm
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except (AttributeError, OSError, ValueError):
+        pass
+
 VERSION = "1.0"
 # Dữ liệu nằm cạnh script (portable, copy thư mục là mang theo được);
 # DLIB_DATA để đổi chỗ khác. Không còn phụ thuộc thư mục home / cwd.
@@ -112,7 +118,7 @@ ACCT = {"accounts": {}, "active": ""}
 def _load_accounts():
     global ACCT
     try:
-        with open(ACCOUNTS_FILE) as f:
+        with open(ACCOUNTS_FILE, encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict) and isinstance(data.get("accounts"), dict):
             ACCT = {"accounts": data["accounts"], "active": data.get("active") or ""}
@@ -127,12 +133,12 @@ def _save_accounts():
             tmp = ACCOUNTS_FILE + ".tmp"
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
                          stat.S_IRUSR | stat.S_IWUSR)
-            with os.fdopen(fd, "w") as f:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(ACCT, f, ensure_ascii=False)
             try:
                 os.replace(tmp, ACCOUNTS_FILE)
             except OSError:               # AV Windows/OneDrive giữ file
-                with open(ACCOUNTS_FILE, "w") as f:
+                with open(ACCOUNTS_FILE, "w", encoding="utf-8") as f:
                     json.dump(ACCT, f, ensure_ascii=False)
             try:
                 os.chmod(ACCOUNTS_FILE, stat.S_IRUSR | stat.S_IWUSR)
@@ -353,7 +359,7 @@ def load_state():
     global STATE
     STATE = {"lanes": {}, "practice": {}, "learned": {}, "updated": 0}
     try:
-        with open(state_file()) as f:
+        with open(state_file(), encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict):
             lanes = data.get("lanes")
@@ -387,12 +393,12 @@ def save_state(force=False):
         try:
             os.makedirs(DATA, exist_ok=True)
             tmp = path + ".tmp"
-            with open(tmp, "w") as f:
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(STATE, f, ensure_ascii=False)
             try:
                 os.replace(tmp, path)
             except OSError:             # Termux /sdcard (FUSE) / AV Windows giữ file
-                with open(path, "w") as f:
+                with open(path, "w", encoding="utf-8") as f:
                     json.dump(STATE, f, ensure_ascii=False)
                 try:
                     os.remove(tmp)
@@ -1452,7 +1458,7 @@ def status():
 def state_of(code):
     """Tiến độ đã ghi của 1 tài khoản (không đổi tài khoản đang dùng)."""
     try:
-        with open(state_file(code)) as f:
+        with open(state_file(code), encoding="utf-8") as f:
             data = json.load(f)
         lanes = data.get("lanes") if isinstance(data, dict) else None
         if not isinstance(lanes, dict):
@@ -1558,10 +1564,21 @@ def bind_server(host, port, tries=20):
             log("port %d đang bận, thử %d" % (p, p + 1))
             continue
         try:
-            return ThreadingHTTPServer((host, p), Handler)
+            return Server((host, p), Handler)
         except OSError:
             log("port %d đang bận, thử %d" % (p, p + 1))
     raise OSError("không còn port trống trong %d..%d" % (port, port + tries - 1))
+
+
+class Server(ThreadingHTTPServer):
+    """Tab đóng giữa chừng là chuyện thường: đừng in traceback BrokenPipe."""
+
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1586,7 +1603,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):   # client đóng tab: không có gì để làm
+            pass
 
     timeout = 10            # kết nối treo không giữ thread mãi
 

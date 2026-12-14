@@ -1591,6 +1591,28 @@ def test_start_job_lanes_sai_kieu_khong_dut():
         srv.server_close()
 
 
+def test_state_ky_tu_la_va_broken_pipe():
+    print("ký tự lạ trong tên bài + client đóng giữa chừng")
+    la = "b\u00e0i \u0ef9 \U0001F4A1"
+    with T.LOCK:
+        T.STATE["lanes"]["docs"] = {"r1": {"ok": True, "title": la, "diamond": 3}}
+    T.save_state(force=True)
+    with T.LOCK:
+        T.STATE["lanes"] = {}
+    T.load_state()
+    eq("state giữ nguyên ký tự lạ", T.STATE["lanes"]["docs"]["r1"]["title"], la)
+
+    before = len(T.LOG)
+    try:
+        raise BrokenPipeError(32, "Broken pipe")
+    except BrokenPipeError:
+        T.Server.handle_error(None, None, ("127.0.0.1", 1))   # server tự in traceback? không được
+    eq("broken pipe không ghi log rác", len(T.LOG), before)
+
+    with T.LOCK:
+        T.STATE["lanes"] = {}
+
+
 def main():
     print("selfcheck dlib_tool v%s — du lieu tam: %s" % (T.VERSION, T.DATA))
     for fn in (test_build_answers, test_build_answers_fail, test_clamp_workers, test_mask,
@@ -1631,7 +1653,8 @@ def main():
                test_state_sai_hinh_dang_khong_dut,
                test_detail_thieu_items_van_thu_lai,
                test_stop_khong_ghi_that_bai_o_tests,
-               test_start_job_lanes_sai_kieu_khong_dut):
+               test_start_job_lanes_sai_kieu_khong_dut,
+               test_state_ky_tu_la_va_broken_pipe):
         fn()
     print()
     if FAILED:
