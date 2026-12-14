@@ -1,0 +1,152 @@
+﻿HƯỚNG DẪN SỬ DỤNG — DLib K12 tool (Windows, không cần cài Python)
+=================================================================
+
+Tool giúp bạn đọc/xem/làm bài trên thư viện trường nhanh hơn: bạn chọn việc,
+tool làm phần bấm chuột lặp đi lặp lại. Nó dùng chính tài khoản của bạn, và chỉ
+làm những gì bạn vẫn làm bằng tay.
+
+Bộ này đã có sẵn Python bên trong thư mục python\, nên không cần cài gì thêm.
+Dữ liệu của bạn nằm trong thư mục data\ ngay cạnh chay.bat — không ghi vào ổ C
+hay registry. Muốn dọn sạch thì xoá cả thư mục là xong.
+
+Máy cần: Windows 10/11 64-bit, có mạng vào được trang thư viện của trường.
+
+
+1. MỞ TOOL
+----------
+1. Chuột phải file .zip vừa tải → Properties → tick "Unblock" → OK.
+   (Không làm bước này, Windows có thể chặn Python đi kèm.)
+2. Giải nén cả thư mục ra chỗ dễ ghi, ví dụ D:\dlib-tool\.
+   Nhớ giải nén cả thư mục python\; chỉ copy mỗi chay.bat là không chạy được.
+3. Double-click chay.bat. Nếu Windows hiện "Windows protected your PC" thì
+   bấm More info → Run anyway.
+4. Một cửa sổ đen hiện ra, trong đó có dòng:
+       UI: http://127.0.0.1:8770
+   Mở Chrome/Edge/Cốc Cốc, gõ đúng địa chỉ đó. Trang web của tool hiện ra.
+5. Lúc muốn tắt: bấm "Dừng" trên trang web, rồi đóng cửa sổ đen.
+   Đừng đóng cửa sổ đen khi tool đang chạy — công việc sẽ bị cắt giữa chừng.
+
+Nếu cửa sổ đen ghi số khác (8771, 8772…), nghĩa là 8770 đang bận — mở đúng số
+đó. Antivirus đôi khi xoá mất python\python.exe; khi đó thêm thư mục tool vào
+danh sách ngoại lệ rồi giải nén lại.
+
+
+2. ĐĂNG NHẬP
+------------
+Ở khung "Tài khoản":
+    - Mã học sinh: mã bạn vẫn dùng để vào thư viện.
+    - Mật khẩu: mật khẩu thư viện.
+    - school_code: cứ để trống nếu bạn không biết.
+Bấm "Thêm / đăng nhập". Nếu sai mật khẩu, tool báo ngay dưới nút.
+
+Tool nhớ mật khẩu trong data\accounts.json để tự đăng nhập lại khi phiên hết
+hạn. File này chỉ bảo vệ được trên Linux/Android; trên Windows ai dùng chung
+máy cũng mở được — nên đừng để thư mục trên USB hay máy của người khác.
+
+Đang cày thì không đổi tài khoản được: bấm "Dừng" trước. Nút "Xoá" xoá một tài
+khoản cùng tiến độ của nó; "Xoá hết" xoá mọi tài khoản trên máy này.
+
+
+3. CHỌN VIỆC RỒI BẤM BẮT ĐẦU
+----------------------------
+Mỗi dòng trong "Chọn việc" là một loại bài. Tick những loại bạn muốn tool làm.
+Ô số bên cạnh là "làm bao nhiêu mục" — để 0 nghĩa là làm hết những gì còn.
+
+Ba ô giới hạn (để 0 = không giới hạn):
+    - Phút tối đa: hết số phút thì tự dừng.
+    - Dừng khi +💎 / +point: đạt mốc thì tự dừng.
+Worker là số việc làm cùng lúc. Cứ để 2–4; mạng trường yếu thì để 1. Tăng cao
+không nhanh hơn mà dễ bị server nhắc "chậm lại".
+
+Bấm "Bắt đầu" và xem khung "Tiến độ":
+    - "đang chạy · Tài liệu · 40s" — đang làm tài liệu, đã chạy 40 giây.
+    - "xong · …" — làm xong, kèm lý do (hết việc, hết phút, đủ mốc…).
+    - Muốn dừng giữa chừng: bấm "Dừng". Tool ghi lại chỗ đang làm rồi mới thoát,
+      lần sau chạy tiếp chứ không làm lại từ đầu.
+
+Mỗi bài chỉ được thưởng một lần. Lần chạy sau tool tự bỏ qua bài đã xong nên
+nhanh hơn nhiều — đó là lý do không nên xoá thư mục data\.
+
+Số điểm thường thấy (đo trên tài khoản thật; trường có thể chỉnh):
+    đề trắc nghiệm : +45💎 +15pt mỗi đề 15 câu
+    luyện tập      : +20💎 +10pt mỗi lần, làm bao nhiêu lần cũng được
+    video          : +10…+60💎 +5pt mỗi clip
+    bài nghe       : +10…+16💎
+    tài liệu/ebook : +14…+15💎 +5pt
+    lab/thí nghiệm : +10💎 +5pt
+
+Muốn nhiều 💎 nhanh: bật "luyện tập". Muốn lấy point và tiến độ đọc: bật tài
+liệu/ebook. Đề trắc nghiệm cho nhiều nhất mỗi lần nhưng phải chờ làm đề.
+
+
+4. ĐIỂM ĐỀ
+----------
+Ô "Điểm đề (hệ 10): từ–đến" quyết định tool làm đề được bao nhiêu điểm, ví dụ
+9–10. Tool chọn số câu đúng vừa đủ trong khoảng đó, không bao giờ thấp hơn.
+Vì mỗi câu đúng được 10/số câu, chỉ có một số mốc là làm được: đề 15 câu thì
+được 9.33 hoặc 10, không có 9.25. Muốn điểm tối đa thì đặt 10–10.
+
+
+5. TOOL LÀM GÌ VÀ KHÔNG LÀM GÌ
+-----------------------------
+Có làm: đọc tài liệu, xem video, nghe bài, làm lab/thí nghiệm, làm đề trắc
+nghiệm công khai, luyện tập lặp lại.
+
+Không làm: không mở trình duyệt ẩn, không tải video/PDF/ảnh (nên rất nhẹ mạng),
+không tự nộp bài tập hay bài kiểm tra của lớp — những bài đó bạn vẫn phải tự
+làm.
+
+Tool làm chậm có chủ ý: mỗi tài liệu phải mất hơn một phút vì server kiểm tra
+thời gian đọc thật; nếu làm nhanh hơn, server từ chối và tool phải chờ lâu hơn.
+Vì vậy đừng sốt ruột khi thấy tài liệu chạy chậm — đó là mức nhanh nhất mà
+server chấp nhận.
+
+
+6. KHI CÓ TRỤC TRẶC
+-------------------
+Không mở được trang web
+    Cửa sổ đen đã tắt, hoặc port khác 8770. Xem lại dòng "UI: …" trong cửa sổ đen.
+Báo "Không tìm thấy Python…"
+    Chưa giải nén đủ thư mục python\, hoặc antivirus vừa xoá python\python.exe.
+Báo "Đang chạy, dừng trước đã"
+    Tool đang cày. Bấm Dừng rồi mới đổi tài khoản hoặc đăng nhập lại.
+Báo "Đăng nhập thất bại (HTTP 0)"
+    Máy không kết nối được tới trang thư viện: kiểm mạng/proxy, thử mở trang
+    thư viện bằng trình duyệt trước.
+Điểm không tăng dù log ghi OK
+    Bài đó đã được thưởng từ trước, server không cộng lại. Không phải lỗi.
+Bị báo quá nhiều yêu cầu
+    Giảm Worker về 1–2 và chạy lúc khác, đừng chạy cùng lúc nhiều máy.
+Lỡ đóng cửa sổ đen
+    Mở lại chay.bat. Tiến độ đã lưu vẫn còn, tool làm tiếp phần dở.
+
+
+7. CHUYỂN MÁY / NHIỀU NGƯỜI DÙNG
+-------------------------------
+- Cần mang theo: thư mục data\ (tài khoản + tiến độ).
+- Sang máy khác nên xoá data\ rồi đăng nhập lại — vừa an toàn, vừa tránh hai
+  máy cùng cày một tài khoản.
+- Một máy có thể lưu nhiều tài khoản, mỗi tài khoản có tiến độ riêng; mỗi lần
+  chỉ cày một tài khoản.
+- Phòng máy đông: để Worker 2 và đừng cho hai máy dùng chung một tài khoản.
+
+
+8. DÙNG TRÊN ANDROID (Termux)
+-----------------------------
+Bản .zip này chỉ cho Windows. Trên Android cài Python rồi chạy:
+    pkg update && pkg install python
+    python dlib_tool.py
+Mở http://127.0.0.1:8770 ngay trên điện thoại. Dữ liệu vẫn nằm trong data\ cạnh
+file và chỉ bạn đọc được.
+
+
+9. GỠ
+-----
+Đóng tool rồi xoá thư mục đã giải nén. Không còn gì trên máy. Nếu chỉ muốn xoá
+dữ liệu, dùng nút "Xoá hết" hoặc xoá thư mục data\.
+
+
+10. GIẤY PHÉP
+-------------
+Python đi kèm theo giấy phép PSF (xem python\LICENSE.txt).
+Hãy dùng tool cho tài khoản của chính bạn.
