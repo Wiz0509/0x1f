@@ -5,7 +5,8 @@ Tool giúp bạn đọc/xem/làm bài trên thư viện trường nhanh hơn: b�
 tool làm phần bấm chuột lặp đi lặp lại. Nó dùng chính tài khoản của bạn, và chỉ
 làm những gì bạn vẫn làm bằng tay.
 
-Bộ này đã có sẵn Python bên trong thư mục python\, nên không cần cài gì thêm.
+Bộ này (bản 14/12/2026) đã có sẵn Python bên trong thư mục python\, nên không cần
+cài gì thêm.
 Dữ liệu của bạn nằm trong thư mục data\ ngay cạnh chay.bat — không ghi vào ổ C
 hay registry. Muốn dọn sạch thì xoá cả thư mục là xong.
 
@@ -117,6 +118,11 @@ Báo "Đăng nhập thất bại (HTTP 0)"
     Bài đó đã được thưởng từ trước, server không cộng lại. Không phải lỗi.
 Bị báo quá nhiều yêu cầu
     Giảm Worker về 1–2 và chạy lúc khác, đừng chạy cùng lúc nhiều máy.
+Cửa sổ đen hiện một đống chữ lỗi khi bạn đóng tab trình duyệt
+    Bản cũ để lại lỗi này; bản 14/12 đã sửa. Tải lại bản mới là hết.
+Tên bài hiện ô vuông hoặc chữ lạ
+    Bản cũ lưu chữ theo bảng mã của Windows nên có bài bị lỗi. Bản 14/12 lưu
+    đúng tiếng Việt/emoji; nếu vẫn thấy lạ thì chụp lại màn hình báo tác giả.
 Lỡ đóng cửa sổ đen
     Mở lại chay.bat. Tiến độ đã lưu vẫn còn, tool làm tiếp phần dở.
 
@@ -133,11 +139,21 @@ Lỡ đóng cửa sổ đen
 
 8. DÙNG TRÊN ANDROID (Termux)
 -----------------------------
-Bản .zip này chỉ cho Windows. Trên Android cài Python rồi chạy:
-    pkg update && pkg install python
-    python dlib_tool.py
-Mở http://127.0.0.1:8770 ngay trên điện thoại. Dữ liệu vẫn nằm trong data\ cạnh
-file và chỉ bạn đọc được.
+Bản .zip này chỉ cho Windows. Trên Android làm như sau (một lần là xong):
+    1. Cài Termux (từ F-Droid), mở lên và gõ:
+           pkg update && pkg install python
+    2. Tải 2 file dlib_tool.py và selfcheck.py vào thư mục Download (cùng chỗ
+       bạn vẫn tải ảnh/tài liệu).
+    3. Trong Termux:
+           cd ~/storage/downloads
+           termux-wake-lock
+           python dlib_tool.py
+       (lần đầu Termux sẽ hỏi quyền truy cập bộ nhớ — bấm Allow.)
+    4. Mở trình duyệt trên chính điện thoại, vào http://127.0.0.1:8770.
+    5. Muốn tắt: quay lại Termux bấm Ctrl+C. termux-wake-lock giữ tool không bị
+       Android ngủ khi bạn tắt màn hình.
+Dữ liệu nằm trong thư mục data\ ngay cạnh dlib_tool.py (trên Android là
+Download/data) và chỉ bạn đọc được.
 
 
 9. GỠ
