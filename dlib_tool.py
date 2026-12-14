@@ -67,7 +67,7 @@ LOCK = threading.RLock()
 STOP = threading.Event()
 LOG = []
 JOB = {"running": False, "stopping": False, "lane": "", "done": 0, "total": 0, "t0": 0.0,
-       "d0": 0, "p0": 0, "gain": [0, 0], "reason": ""}
+       "d0": 0, "p0": 0, "gain": [0, 0], "reason": "", "gen": 0}
 
 
 def log(*a):
@@ -318,8 +318,8 @@ def profile(force=False):
     s, d = HTTP.call("/my/profile")
     x = _data(d) if s == 200 else {}
     if x:
-        v = (int(x.get("member_numdiamond") or 0), int(x.get("member_numpoint") or 0),
-             int(x.get("doc_watch") or 0), int(x.get("video_watch") or 0))
+        v = (_int(x.get("member_numdiamond")), _int(x.get("member_numpoint")),
+             _int(x.get("doc_watch")), _int(x.get("video_watch")))
         info = {"name": str(x.get("member_fullname") or "").strip(),
                 "code": str(x.get("member_code") or ""),
                 "school": str(x.get("school_code") or ""),
@@ -356,10 +356,19 @@ def load_state():
         with open(state_file()) as f:
             data = json.load(f)
         if isinstance(data, dict):
-            STATE["lanes"] = data.get("lanes") or {}
-            STATE["practice"] = data.get("practice") or {}
-            STATE["learned"] = data.get("learned") or {}
-    except (OSError, ValueError):
+            lanes = data.get("lanes")
+            if isinstance(lanes, dict):
+                STATE["lanes"] = {k: v for k, v in lanes.items() if isinstance(v, dict)}
+            if isinstance(data.get("practice"), dict):
+                STATE["practice"] = data["practice"]
+            if isinstance(data.get("learned"), dict):
+                STATE["learned"] = data["learned"]
+    except ValueError:                   # JSON hỏng cú pháp: giữ bản cũ thành .bad, không xoá im lặng
+        try:
+            os.replace(state_file(), state_file() + ".bad")
+        except OSError:
+            pass
+    except OSError:
         pass
 
 
@@ -397,15 +406,19 @@ def should_try(lane, key):
     """Chưa làm, hoặc lần trước lỗi tạm thời -> thử lại. FORCE=1 thì cày lại hết."""
     if FORCE:
         return True
-    rec = STATE["lanes"].get(lane, {}).get(str(key))
-    if rec is None:
+    items = STATE["lanes"].get(lane)
+    rec = items.get(str(key)) if isinstance(items, dict) else None
+    if not isinstance(rec, dict):
         return True
     return bool(rec.get("pending"))
 
 
 def mark(lane, key, rec):
     with LOCK:
-        STATE["lanes"].setdefault(lane, {})[str(key)] = rec
+        lanes = STATE["lanes"]
+        if not isinstance(lanes.get(lane), dict):   # state hỏng/hình dạng lạ: dựng lại
+            lanes[lane] = {}
+        lanes[lane][str(key)] = rec
 
 
 MAX_TRIES = 5
@@ -414,7 +427,9 @@ SCAN_MAX = int(os.environ.get("DLIB_SCAN_MAX") or 400)   # trần mục/lần qu
 
 def mark_attempt(lane, key, ok, max_tries=MAX_TRIES, **extra):
     """Ghi kết quả 1 lần thử; chưa xong thì còn `pending` cho tới khi hết lượt."""
-    rec = dict(STATE["lanes"].get(lane, {}).get(str(key)) or {})
+    items = STATE["lanes"].get(lane)
+    old = items.get(str(key)) if isinstance(items, dict) else None
+    rec = dict(old) if isinstance(old, dict) else {}
     n = int(rec.get("tries") or 0) + 1
     rec.update(ok=bool(ok), tries=n, t=int(time.time()),
                pending=(not ok and n < max_tries))
@@ -491,6 +506,7 @@ def feed(path, size=100):
         s, d = HTTP.call("%s?page=%d&pageSize=%d" % (path, page, size))
         pay = _data(d) if isinstance(d, dict) else {}
         batch = pay.get("data") or []
+        yielded = 0
         for cate in batch:
             if not isinstance(cate, dict):
                 continue
@@ -500,10 +516,13 @@ def feed(path, size=100):
                 rid = r.get("resource_id")
                 if rid and rid not in seen:
                     seen.add(rid)
+                    yielded += 1
                     yield r
-        pg = pay.get("pagination") or {}
-        total = pg.get("totalPages") or 0
+        pg = pay.get("pagination")
+        total = _int(pg.get("totalPages")) if isinstance(pg, dict) else 0
         if not batch or (total and page >= total):
+            return
+        if page > 1 and not yielded:      # trang "vỏ": không có gì mới -> dừng, tránh lặp vô hạn
             return
         page += 1
 
@@ -565,7 +584,7 @@ def credit_call(path, body=None):
     """
     while not CREDIT_LOCK.acquire(timeout=0.2):
         if STOP.is_set():
-            return 0, {}, 0, 0
+            return -1, {}, 0, 0      # s=-1: "đã Dừng", khác hẳn server từ chối
     try:
         before = profile(True)
         s, d = HTTP.call(path, body)
@@ -610,10 +629,15 @@ def lane_docs(limit, rtype=1):
             mark_attempt(lane, rid, False, title=r.get("resource_title", ""),
                          error="không lấy được chi tiết tài nguyên")
             continue
-        pages = len(det.get("items") or [])
+        items = det.get("items")
+        pages = len(items) if isinstance(items, list) else 0
         if not pages:
-            mark_done(lane, rid, False, skipped="không-có-trang",
-                      title=r.get("resource_title", ""))
+            if isinstance(items, list) and det.get("resource_type") is not None:
+                mark_done(lane, rid, False, skipped="không-có-trang",
+                          title=r.get("resource_title", ""))
+            else:            # 200 thiếu `items`: lỗi tạm, đừng bỏ vĩnh viễn
+                mark_attempt(lane, rid, False, title=r.get("resource_title", ""),
+                             error="không lấy được danh sách trang")
             continue
         read = done_pages(det)
         if len(read) >= pages and not FORCE:
@@ -668,6 +692,8 @@ def one_doc(lane, default_rtype, it):
             STOP.wait(left)
         s, d, dd, dp = credit_call("/resources/done-reading",
                                    {"resource_id": rid, "resource_type": rtype})
+        if s == -1 or STOP.is_set():      # đã bấm Dừng: không tính là thất bại
+            return
         msg = str((d or {}).get("message") or "") if isinstance(d, dict) else ""
         if dd > 0 or dp > 0:
             settle()
@@ -740,6 +766,8 @@ def one_video(it):
                                              "duration": int(1200 * i / ticks),
                                              "progress": int(100 * i / ticks)})
     s, d, dd, dp = credit_call("/videos/done-watch", {"video_id": vid})
+    if s == -1 or STOP.is_set():      # đã bấm Dừng: không tính là thất bại
+        return
     ok = bool(dd or dp)
     mark_result("videos", vid, s, d, dd, dp, title=it["title"])
     save_state()
@@ -790,6 +818,8 @@ def one_audio(it):
                                             "progress": "%.6f" % (100.0 * i / ticks)})
     s, d, dd, dp = credit_call("/audios/done-watch",
                                {"audio_id": aid, "duration": int(round(secs))})
+    if s == -1 or STOP.is_set():      # đã bấm Dừng: không tính là thất bại
+        return
     ok = bool(dd or dp)
     mark_result("audio", aid, s, d, dd, dp, duration=int(secs), title=it["title"])
     save_state()
@@ -850,9 +880,13 @@ def one_lab(lane, it):
         s2, _, dd, dp = credit_call("/resources/lab/done",
                                     {"resource_id": info.get("resource_id") or rid,
                                      "lab_id": info.get("lab_id") or lid})
+        if s2 == -1 or STOP.is_set():      # đã bấm Dừng: không tính là thất bại
+            return
         gain += dd
         pt += dp
         bad = bad or s2 not in (200, 201)
+    if STOP.is_set():                      # đã bấm Dừng: đừng ghi state
+        return
     if gain > 0 or pt > 0:
         mark_attempt(lane, rid, True, labs=len(labs), diamond=gain, point=pt,
                      title=it["title"])
@@ -1012,6 +1046,8 @@ def one_test(it):
             "questions": payload["questions"],
             "is_re_exam": False}
     s2, d2, dd, dp = credit_call("/tests/submit", body)
+    if s2 == -1 or STOP.is_set():     # đã bấm Dừng: không tính là thất bại
+        return
     res = _data(d2) if isinstance(d2, dict) else {}
     ok = dd > 0 or dp > 0 or bool(res.get("earnt"))
     mark_attempt("tests", rid, ok, status=s2, diamond=dd, point=dp, questions=n,
@@ -1094,28 +1130,27 @@ def env_score():
     return parse_score(a[0], a[1] if len(a) > 1 else a[0])
 
 
-def watch_budget():
-    if JOB.get("watch"):
-        return
-    JOB["watch"] = True
-    try:
-        _watch()
-    finally:
-        JOB["watch"] = False
+def watch_budget(gen):
+    """Canh ngưỡng cho ĐÚNG thế hệ `gen`: job cũ không được giết job mới."""
+    _watch(gen)
 
 
-def _watch():
+def _watch(gen):
     deadline = time.time() + CFG["minutes"] * 60 if CFG["minutes"] else None
     if not (deadline or CFG["diamond"] or CFG["points"]):
         return                       # không có ngưỡng thì khỏi poll profile
-    while JOB["running"] and not STOP.is_set():
+    while JOB.get("gen") == gen and JOB["running"] and not STOP.is_set():
         left = 10 if not deadline else max(0.05, min(10, deadline - time.time()))
         STOP.wait(left)
+        if JOB.get("gen") != gen:    # job mới đã thay thế: đừng giết nó
+            return
         if deadline and time.time() >= deadline:
             JOB["reason"] = "hết thời gian"
             STOP.set()
             break
         d, p, _, _ = profile(True)
+        if JOB.get("gen") != gen:
+            return
         JOB["gain"] = [d - JOB["d0"], p - JOB["p0"]]
         if CFG["diamond"] and d - JOB["d0"] >= CFG["diamond"]:
             JOB["reason"] = "đủ %d kim cương" % CFG["diamond"]
@@ -1137,7 +1172,9 @@ def run_job(cfg):
         JOB["d0"], JOB["p0"] = d0, p0
         log("BẮT ĐẦU 💎%d point %d | làn: %s | %d worker"
             % (d0, p0, ", ".join(LANES[k] for k in cfg["lanes"]), workers()))
-        threading.Thread(target=watch_budget, daemon=True).start()
+        with LOCK:
+            gen = JOB.get("gen", 0)
+        threading.Thread(target=watch_budget, args=(gen,), daemon=True).start()
         for name in ORDER:
             if STOP.is_set() or name not in cfg["lanes"]:
                 continue
@@ -1163,19 +1200,25 @@ def start_job(lanes, minutes=0, diamond=0, points=0, workers_n=DEFAULT_WORKERS,
               score=None):
     if not token() and not current().get("password"):
         return False, "Chưa có tài khoản"
-    lanes = {k: max(0, int(v or 0)) for k, v in (lanes or {}).items() if k in LANES}
-    if not lanes:
-        return False, "Chọn ít nhất 1 mục"
-    sc = (parse_score(score[0], score[1] if len(score) > 1 else score[0])
-          if isinstance(score, (list, tuple)) and len(score) in (1, 2) else env_score())
-    cfg = {"lanes": lanes, "minutes": float(minutes or 0), "diamond": int(diamond or 0),
-           "points": int(points or 0), "workers": clamp_workers(workers_n), "score": sc}
-    cfg["minutes"] = max(0.0, cfg["minutes"])
+    try:
+        if not isinstance(lanes, dict):
+            return False, "tham số sai"
+        lanes = {k: max(0, int(v or 0)) for k, v in lanes.items() if k in LANES}
+        if not lanes:
+            return False, "Chọn ít nhất 1 mục"
+        sc = (parse_score(score[0], score[1] if len(score) > 1 else score[0])
+              if isinstance(score, (list, tuple)) and len(score) in (1, 2) else env_score())
+        cfg = {"lanes": lanes, "minutes": float(minutes or 0), "diamond": int(diamond or 0),
+               "points": int(points or 0), "workers": clamp_workers(workers_n), "score": sc}
+        cfg["minutes"] = max(0.0, cfg["minutes"])
+    except (TypeError, ValueError):
+        return False, "tham số sai"
     with LOCK:                     # kiểm + đặt trong CÙNG khoá: 2 request đồng thời không lọt
         if JOB["running"]:
             return False, "Đang chạy"
         STOP.clear()               # xoá tín hiệu dừng CŨ trước khi job mới chạy
         JOB["running"] = True      # đặt trước khi start: không để lộ khe đổi tài khoản
+        JOB["gen"] = JOB.get("gen", 0) + 1   # thế hệ mới: watcher job cũ tự thoát
     try:
         threading.Thread(target=run_job, args=(cfg,), daemon=True).start()
     except Exception as e:                                        # noqa: BLE001
@@ -1319,6 +1362,7 @@ addEventListener('unhandledrejection',e=>{const m=document.getElementById('msg')
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 async function tick(){
  try{const s=await j('/api/status');
+  if(s.error)$('msg').textContent='Lỗi: '+s.error;
   $('d').textContent=s.diamond;$('p').textContent=s.point;$('w').textContent=s.doc_watch;$('vw').textContent=s.video_watch;
   $('who').textContent=s.code?(s.name+' · '+s.code+(s.school?' · '+s.school:'')):'chưa có tài khoản';
   $('start').disabled=s.running||s.stopping||!s.logged_in;$('stop').disabled=!s.running||s.stopping;
@@ -1389,25 +1433,32 @@ tick();
 
 
 def status():
-    d, p, w, vw = profile()
-    with LOCK:
-        return {"logged_in": bool(token()), "diamond": d, "point": p, "doc_watch": w,
-                "video_watch": vw, "running": JOB["running"],
-                "stopping": JOB.get("stopping", False), "lane": JOB["lane"],
-                "done": JOB["done"], "total": JOB["total"], "gain": JOB["gain"],
-                "reason": JOB["reason"],
-                "elapsed": int(time.time() - JOB["t0"]) if JOB["running"] else 0,
-                "log": "\n".join(LOG[-300:]),
-                "accounts": sorted(ACCT["accounts"]),
-                **PROFILE["info"]}
+    try:
+        d, p, w, vw = profile()
+        with LOCK:
+            return {"logged_in": bool(token()), "diamond": d, "point": p, "doc_watch": w,
+                    "video_watch": vw, "running": JOB["running"],
+                    "stopping": JOB.get("stopping", False), "lane": JOB["lane"],
+                    "done": JOB["done"], "total": JOB["total"], "gain": JOB["gain"],
+                    "reason": JOB["reason"],
+                    "elapsed": int(time.time() - JOB["t0"]) if JOB["running"] else 0,
+                    "log": "\n".join(LOG[-300:]),
+                    "accounts": sorted(ACCT["accounts"]),
+                    **PROFILE["info"]}
+    except Exception as e:                                        # noqa: BLE001
+        return {"error": str(e)[:200]}    # lỗi bất ngờ: UI vẫn nhận JSON thay vì đứt kết nối
 
 
 def state_of(code):
     """Tiến độ đã ghi của 1 tài khoản (không đổi tài khoản đang dùng)."""
     try:
         with open(state_file(code)) as f:
-            return json.load(f).get("lanes") or {}
-    except (OSError, ValueError):
+            data = json.load(f)
+        lanes = data.get("lanes") if isinstance(data, dict) else None
+        if not isinstance(lanes, dict):
+            return {}
+        return {k: v for k, v in lanes.items() if isinstance(v, dict)}
+    except (OSError, ValueError, AttributeError):
         return {}
 
 
@@ -1547,9 +1598,10 @@ class Handler(BaseHTTPRequestHandler):
         if n < 0 or n > 1 << 20:          # > 1 MB là vô lý với UI này
             return {}
         try:
-            return json.loads(self.rfile.read(n) or b"{}")
+            body = json.loads(self.rfile.read(n) or b"{}")
         except ValueError:
             return {}
+        return body if isinstance(body, dict) else {}
 
     def do_GET(self):
         if self._deny():

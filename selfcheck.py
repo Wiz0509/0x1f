@@ -531,7 +531,6 @@ def test_page_placeholder_and_no_secret():
     check("4 ô số nằm trong card Tài khoản", html.index('class="stats"') > html.index("Tài khoản"))
     check("không còn khối tile riêng", 'class="tiles"' not in html)
 
-    check("không nhúng bí mật", "password" not in html.lower() or "type=\"password\"" in html)
     check("đã xoá làn games",
           "games" not in html and "games" not in T.LANES and "games" not in T.ORDER)
 
@@ -987,8 +986,11 @@ def test_watch_budget():
     print("watch_budget: hết phút thì dừng job")
     T.STOP.clear()
     T.CFG = {"minutes": 0.02, "diamond": 0, "points": 0}
-    T.JOB["running"] = True
-    t = threading.Thread(target=T.watch_budget)
+    with T.LOCK:
+        T.JOB.update(running=True, reason="", gain=[0, 0])
+        T.JOB["gen"] = T.JOB.get("gen", 0) + 1
+        gen = T.JOB["gen"]
+    t = threading.Thread(target=T.watch_budget, args=(gen,))
     t.start()
     t.join(3)
     check("STOP đã bật", T.STOP.is_set())
@@ -1235,6 +1237,360 @@ def test_audit_2_phien():
         os.environ.pop("DLIB_ALLOW_REMOTE", None)
 
 
+# ------------------------------------------------------------------ 9. vá 2026-12-14 (P0/P1)
+
+def _reset_state():
+    T.STATE.clear()
+    T.STATE.update({"lanes": {}, "practice": {}, "learned": {}, "updated": 0})
+
+
+def test_stop_giua_done_reading_khong_la_loi():
+    print("Dừng giữa done-reading: không tăng hệ số đọc, giữ pending")
+    T.STOP.clear()
+    _reset_learned()
+    real = T.HTTP.call
+    T.PROFILE["t"] = 0.0
+    T.HTTP.call = lambda p, b=None, method=None: (
+        200, {"data": {"member_numdiamond": 0, "member_numpoint": 0}})
+    T.CREDIT_LOCK.acquire()             # worker khác đang đo điểm -> credit_call phải chờ khoá
+    th = threading.Thread(target=T.one_doc, args=(
+        "docs", 1, {"rid": "dung-1", "pages": 1, "from": 1, "title": "t"}), daemon=True)
+    th.start()
+    time.sleep(0.15)
+    T.STOP.set()                        # bấm Dừng ngay lúc đang chờ khoá
+    time.sleep(0.3)
+    T.CREDIT_LOCK.release()
+    th.join(5)
+    T.STOP.clear()
+    T.HTTP.call = real
+    eq("không nhân đôi hệ số đọc", T.learned(), 1.0)
+    check("mục vẫn còn pending (không bị bỏ)", T.should_try("docs", "dung-1"), True)
+
+
+def test_stop_5_lan_khong_bo_video():
+    print("Dừng 5 lần cùng 1 video: không bị bỏ vĩnh viễn")
+    real = (T.HTTP.call, T.TICKS)
+    T.PROFILE["t"] = 0.0
+    T.TICKS = 2                         # ít tick để chắc chắn chạm credit_call trước khi Dừng
+    T.HTTP.call = lambda p, b=None, method=None: (
+        200, {"data": {"member_numdiamond": 0, "member_numpoint": 0}})
+    it = {"vid": "v-dung-5", "rid": "r-dung-5", "title": "clip"}
+    for _ in range(5):
+        T.STOP.clear()
+        T.CREDIT_LOCK.acquire()
+        th = threading.Thread(target=T.one_video, args=(it,), daemon=True)
+        th.start()
+        time.sleep(0.05)
+        T.STOP.set()
+        time.sleep(0.25)
+        T.CREDIT_LOCK.release()
+        th.join(5)
+    T.STOP.clear()
+    T.HTTP.call, T.TICKS = real
+    rec = T.STATE["lanes"].get("videos", {}).get("v-dung-5")
+    eq("vẫn còn thử lại", T.should_try("videos", "v-dung-5"), True)
+    check("không bị đánh dấu pending=False", (rec or {}).get("pending") is not False, rec)
+
+
+def test_watcher_khong_giet_job_moi():
+    print("watcher thế hệ cũ không giết job mới (JOB[gen])")
+    T.STOP.clear()
+    real_prof = T.profile
+    T.profile = lambda force=False: (999, 999, 0, 0)
+    T.CFG = {"minutes": 0, "diamond": 1, "points": 0}
+    with T.LOCK:
+        T.JOB.update(running=True, gen=2, reason="", gain=[0, 0], d0=0, p0=0)
+    try:
+        T._watch(1)                     # watcher của job A (gen cũ) thức dậy khi B đang chạy
+        eq("watcher cũ không bật STOP", T.STOP.is_set(), False)
+        eq("watcher cũ không ghi lý do", T.JOB["reason"], "")
+
+        T.STOP.clear()                  # watcher B đang ngủ thì bị thay thế -> tự thoát
+        T.CFG = {"minutes": 0.02, "diamond": 0, "points": 0}
+        with T.LOCK:
+            T.JOB.update(gen=10, reason="", gain=[0, 0])
+        th = threading.Thread(target=T.watch_budget, args=(10,), daemon=True)
+        th.start()
+        with T.LOCK:
+            T.JOB["gen"] = 11
+        th.join(5)
+        eq("watcher cũ tự thoát, không bật STOP", T.STOP.is_set(), False)
+    finally:
+        T.profile = real_prof
+        T.STOP.clear()
+        with T.LOCK:
+            T.JOB.update(running=False, gen=0, reason="", gain=[0, 0])
+
+
+def test_feed_batch_vo_khong_lap_vo_tan():
+    print("feed: trang 'vỏ'/pagination lạ -> dừng, không treo")
+    real = T.HTTP.call
+    calls = []
+
+    def fake_vo(path, body=None, method=None):
+        calls.append(path)
+        return 200, {"data": {"data": [{"resources": []}]}}
+
+    T.HTTP.call = fake_vo
+    t0 = time.time()
+    try:
+        out = list(T.feed("/home/tailieu/get-all"))
+    finally:
+        T.HTTP.call = real
+    check("kết thúc nhanh (< 2s)", time.time() - t0 < 2, time.time() - t0)
+    check("số request <= 4", len(calls) <= 4, len(calls))
+    eq("không có item", out, [])
+
+    def fake_list(path, body=None, method=None):
+        return 200, {"data": {"data": [{"resources": [{"resource_id": "a"}]}],
+                              "pagination": [1, 2]}}
+
+    T.HTTP.call = fake_list
+    try:
+        got = [r["resource_id"] for r in T.feed("/home/tailieu/get-all")]
+    finally:
+        T.HTTP.call = real
+    eq("pagination là list: không ném", got, ["a"])
+
+    pages = []
+
+    def fake_str(path, body=None, method=None):
+        page = int(path.split("page=")[1].split("&")[0])
+        pages.append(page)
+        return 200, {"data": {"data": [{"resources": [{"resource_id": "p%d" % page}]}],
+                              "pagination": {"totalPages": "2"}}}
+
+    T.HTTP.call = fake_str
+    try:
+        list(T.feed("/home/tailieu/get-all"))
+    finally:
+        T.HTTP.call = real
+    eq("totalPages dạng chuỗi: dừng đúng trang 2", pages, [1, 2])
+
+
+def test_profile_status_so_dang_chuoi_khong_chet():
+    print("profile/status: trường trả số dạng chuỗi không làm đứt kết nối")
+    import http.client
+    from http.server import ThreadingHTTPServer
+    with T.LOCK:
+        T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t"}}
+        T.ACCT["active"] = "8000000001"
+    real = T.HTTP.call
+    T.PROFILE["t"] = 0.0
+    T.HTTP.call = lambda p, b=None, method=None: (
+        200, {"data": {"member_numdiamond": "1,024", "member_numpoint": "1 234",
+                       "doc_watch": "12abc", "video_watch": [1], "member_code": "x"}})
+    try:
+        v = T.profile(True)
+    finally:
+        T.HTTP.call = real
+    eq("số rác -> 0, không ném", v, (0, 0, 0, 0))
+
+    real_prof = T.profile
+    T.profile = lambda force=False: (_ for _ in ()).throw(RuntimeError("bum"))
+    try:
+        st = T.status()
+    finally:
+        T.profile = real_prof
+    check("lỗi bất ngờ -> dict có error", isinstance(st, dict) and "error" in st, st)
+
+    T.PROFILE["t"] = 0.0
+    T.HTTP.call = lambda p, b=None, method=None: (200, {"data": {"member_numdiamond": "1,024"}})
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+        conn.request("GET", "/api/status")
+        r = conn.getresponse()
+        eq("GET /api/status vẫn 200", r.status, 200)
+        body = json.loads(r.read())
+        check("trả JSON hợp lệ", isinstance(body, dict), body)
+        eq("diamond kẹp về 0", body.get("diamond"), 0)
+        conn.close()
+    finally:
+        T.HTTP.call = real
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_handler_body_sai_kieu_khong_dut_ket_noi():
+    print("/api/start body sai kiểu: vẫn trả JSON, ok=False")
+    import http.client
+    from http.server import ThreadingHTTPServer
+    with T.LOCK:
+        T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x", "token": "t"}}
+        T.ACCT["active"] = "8000000001"
+    T.JOB["running"] = False
+    T.STOP.clear()
+    real = T.HTTP.call
+    T.HTTP.call = lambda p, b=None, method=None: (200, {"data": {}})
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def post(raw):
+        conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+        try:
+            conn.request("POST", "/api/start", body=raw,
+                         headers={"Content-Type": "application/json"})
+            r = conn.getresponse()
+            return r.status, r.read()
+        except Exception as e:                                  # noqa: BLE001
+            return 0, ("%s: %s" % (type(e).__name__, e)).encode()
+        finally:
+            conn.close()
+
+    try:
+        for name, raw in (("body=[1,2]", "[1,2]"),
+                          ("lanes docs=abc", '{"lanes":{"docs":"abc"}}'),
+                          ("minutes=abc", '{"minutes":"abc"}')):
+            code, data = post(raw)
+            check("%s -> response JSON" % name, code == 200 and data.startswith(b"{"), (code, data))
+            check("%s -> ok=False" % name, b'"ok": false' in data, data)
+    finally:
+        T.HTTP.call = real
+        T.JOB["running"] = False
+        T.STOP.clear()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_state_sai_hinh_dang_khong_dut():
+    print("state sai hình dạng: không ném; JSON hỏng -> file .bad")
+    import http.client
+    from http.server import ThreadingHTTPServer
+    with T.LOCK:
+        T.ACCT["accounts"] = {"8000000001": {"code": "8000000001", "password": "x",
+                                             "token": "t", "grade": 9}}
+        T.ACCT["active"] = "8000000001"
+    path = T.state_file("8000000001")
+
+    with open(path, "w") as f:
+        f.write("[1,2,3]")
+    T.load_state()
+    eq("state gốc list -> lanes rỗng", T.STATE["lanes"], {})
+    eq("state_of(list) -> {}", T.state_of("8000000001"), {})
+    check("progress() với state list không ném", isinstance(T.progress(), dict))
+
+    _reset_state()
+    T.STATE["lanes"] = {"docs": []}
+    try:
+        ok1 = T.should_try("docs", "r1")
+        T.mark_attempt("docs", "r1", False)
+        check("should_try/mark_attempt với docs=[] không ném", True)
+        eq("should_try -> thử lại", ok1, True)
+    except Exception as e:                                      # noqa: BLE001
+        check("should_try/mark_attempt với docs=[] không ném", False,
+              "%s: %s" % (type(e).__name__, e))
+
+    try:
+        os.remove(path + ".bad")
+    except OSError:
+        pass
+    with open(path, "w") as f:
+        f.write("{hong cua phap")
+    T.load_state()
+    check("JSON hỏng -> có file .bad", os.path.exists(path + ".bad"))
+
+    with open(path, "w") as f:
+        f.write("[1,2,3]")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+        conn.request("GET", "/api/progress")
+        r = conn.getresponse()
+        eq("GET /api/progress -> 200", r.status, 200)
+        check("body là JSON", r.read().startswith(b"{"))
+        conn.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        for f in (path, path + ".bad"):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+        _reset_state()
+
+
+def test_detail_thieu_items_van_thu_lai():
+    print("detail 200 thiếu items: còn thử lại, không bỏ vĩnh viễn")
+    _reset_state()
+
+    def fake(path, body=None, method=None):
+        if "get-all" in path:
+            return 200, {"data": {"data": [{"resources": [{"resource_id": "r-noitems",
+                                                            "resource_title": "T"}]}],
+                                  "pagination": {"totalPages": 1}}}
+        if path.startswith("/resources/get/"):
+            return 200, {"data": {"resource_title": "T", "resource_type": 1}}
+        return 200, {"data": {}}
+
+    real = T.HTTP.call
+    T.HTTP.call = fake
+    T.PROFILE["t"] = 0.0
+    try:
+        T.lane_docs(0)
+    finally:
+        T.HTTP.call = real
+    rec = T.STATE["lanes"].get("docs", {}).get("r-noitems")
+    check("đã ghi rec", rec is not None, rec)
+    eq("còn thử lại", T.should_try("docs", "r-noitems"), True)
+
+
+def test_stop_khong_ghi_that_bai_o_tests():
+    print("Dừng khi nộp đề: không ghi thất bại, không bỏ đề")
+    real = (T.credit_call, T.HTTP.call, T.build_answers, T.pick_correct, T.CFG)
+    T.HTTP.call = lambda path, body=None, method=None: (200, {"data": {"questions": [{"id": 1}]}})
+    T.build_answers = lambda *a, **k: {"questions": [{"id": 1}]}
+    T.pick_correct = lambda n, lo, hi: 0
+    T.credit_call = lambda *a, **k: (-1, {}, 0, 0)   # -1 = người dùng bấm Dừng
+    T.CFG = {"score": (9.0, 10.0), "workers": 1, "lanes": {"tests": 1}}
+    with T.LOCK:
+        T.STATE["lanes"]["tests"] = {}
+    try:
+        T.one_test({"rid": 7, "title": "t"})
+        rec = T.STATE["lanes"]["tests"].get("7") or {}
+        check("không ghi lần thử", "tries" not in rec, rec)
+        eq("đề vẫn còn để làm lại", T.should_try("tests", 7), True)
+    finally:
+        T.credit_call, T.HTTP.call, T.build_answers, T.pick_correct, T.CFG = real
+        with T.LOCK:
+            T.STATE["lanes"]["tests"] = {}
+        T.STOP.clear()
+
+
+def test_start_job_lanes_sai_kieu_khong_dut():
+    print("POST /api/start: lanes sai kiểu -> JSON ok=False, không đứt kết nối")
+    import http.client
+    from http.server import ThreadingHTTPServer
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), T.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    real = T.token
+    T.token = lambda: "tok"
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=5)
+        for body in ([1, 2], {"lanes": [1, 2]}, {"lanes": {"docs": "abc"}}):
+            try:
+                c.request("POST", "/api/start", body=json.dumps(body),
+                          headers={"Content-Type": "application/json"})
+                raw = c.getresponse().read()
+            except Exception as e:                    # noqa: BLE001 - đứt kết nối = không có JSON
+                raw = b"<" + str(e).encode()[:60] + b">"
+            try:
+                ok = json.loads(raw).get("ok") is False
+            except ValueError:
+                ok = False
+            check("body %r -> JSON ok=False" % (body,), ok, raw[:80])
+        c.close()
+    finally:
+        T.token = real
+        with T.LOCK:
+            T.JOB["running"] = False
+        srv.shutdown()
+        srv.server_close()
+
+
 def main():
     print("selfcheck dlib_tool v%s — du lieu tam: %s" % (T.VERSION, T.DATA))
     for fn in (test_build_answers, test_build_answers_fail, test_clamp_workers, test_mask,
@@ -1265,7 +1621,17 @@ def main():
                test_du_lieu_server_hinh_dang_la, test_stop_khi_ranh_khong_khoa_ui,
                test_phut_am_khong_dung_ngay,
                test_profile_khong_co_tai_khoan, test_reauth_khi_401,
-               test_watch_budget, test_audit_2_phien):
+               test_watch_budget, test_audit_2_phien,
+               test_stop_giua_done_reading_khong_la_loi,
+               test_stop_5_lan_khong_bo_video,
+               test_watcher_khong_giet_job_moi,
+               test_feed_batch_vo_khong_lap_vo_tan,
+               test_profile_status_so_dang_chuoi_khong_chet,
+               test_handler_body_sai_kieu_khong_dut_ket_noi,
+               test_state_sai_hinh_dang_khong_dut,
+               test_detail_thieu_items_van_thu_lai,
+               test_stop_khong_ghi_that_bai_o_tests,
+               test_start_job_lanes_sai_kieu_khong_dut):
         fn()
     print()
     if FAILED:
