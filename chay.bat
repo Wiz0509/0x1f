@@ -9,6 +9,7 @@ set HOST=127.0.0.1
 set PORT=8770
 rem Bắt buộc: console Windows không tự in được 💎/tiếng Việt khi bị redirect ra file
 set PYTHONIOENCODING=utf-8
+set PYTHONUTF8=1
 set PYTHONDONTWRITEBYTECODE=1
 
 set "PY=%~dp0python\python.exe"

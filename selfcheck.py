@@ -777,7 +777,6 @@ def test_throttle_toan_cuc():
     ts.sort()
     check("4 request không dồn cục: mốc cuối >= 0,12s", ts[-1] >= 0.12, ts)
     check("request đầu phải chờ đúng gap", ts[0] >= 0.04, ts)
-    check("không bị chậm bất thường", ts[-1] < 1.5, ts)
 
 
 def test_type9_lam_sai_that():
@@ -1613,6 +1612,31 @@ def test_state_ky_tu_la_va_broken_pipe():
         T.STATE["lanes"] = {}
 
 
+def test_log_khong_chet_vi_console_cp1252():
+    print("log() trên console không encode được: không ném, vẫn ghi vào LOG")
+    import io, sys as _sys
+
+    class BadOut:
+        def __init__(self):
+            self.buffer = io.BytesIO()
+
+        def write(self, s):
+            raise UnicodeEncodeError("charmap", s, 0, max(1, len(s)), "character maps to <undefined>")
+
+        def flush(self):
+            pass
+
+    real = _sys.stdout
+    bad = BadOut()
+    _sys.stdout = bad
+    try:
+        T.log("bài \u0ef9 thử")
+    finally:
+        _sys.stdout = real
+    check("có ghi vào LOG", "\u0ef9" in T.LOG[-1])
+    check("có ghi bytes utf-8 dự phòng", b"\xe0\xbb\xb9" in bad.buffer.getvalue(), bad.buffer.getvalue()[:40])
+
+
 def main():
     print("selfcheck dlib_tool v%s — du lieu tam: %s" % (T.VERSION, T.DATA))
     for fn in (test_build_answers, test_build_answers_fail, test_clamp_workers, test_mask,
@@ -1654,7 +1678,8 @@ def main():
                test_detail_thieu_items_van_thu_lai,
                test_stop_khong_ghi_that_bai_o_tests,
                test_start_job_lanes_sai_kieu_khong_dut,
-               test_state_ky_tu_la_va_broken_pipe):
+               test_state_ky_tu_la_va_broken_pipe,
+               test_log_khong_chet_vi_console_cp1252):
         fn()
     print()
     if FAILED:

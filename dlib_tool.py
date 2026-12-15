@@ -19,6 +19,7 @@ import ipaddress
 import json
 import math
 import os
+import platform
 import random
 import re
 import socket
@@ -78,7 +79,14 @@ JOB = {"running": False, "stopping": False, "lane": "", "done": 0, "total": 0, "
 
 def log(*a):
     line = time.strftime("%H:%M:%S") + " " + " ".join(str(x) for x in a)
-    print(line, flush=True)
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:        # console cp1252 (Windows không bật UTF-8): ghi thẳng UTF-8
+        try:
+            sys.stdout.buffer.write((line + "\n").encode("utf-8", "backslashreplace"))
+            sys.stdout.buffer.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
     with LOCK:
         LOG.append(line)
         del LOG[:-400]
@@ -1786,6 +1794,8 @@ def cli():
             " đặt DLIB_ALLOW_REMOTE=1 nếu thật sự cần (ai trong LAN cũng điều khiển được tài khoản)")
     srv = bind_server(host, port)
     log("UI: http://%s:%d  (Ctrl+C để dừng)" % (host, srv.server_port))
+    log("Python %s · console %s" % (platform.python_version(),
+                                    getattr(sys.stdout, "encoding", "?") or "?"))
     log("dữ liệu:", DATA)
     try:                               # kill/system shutdown: ghi nốt state
         import signal

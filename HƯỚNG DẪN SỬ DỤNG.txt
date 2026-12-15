@@ -5,7 +5,7 @@ Tool giúp bạn đọc/xem/làm bài trên thư viện trường nhanh hơn: b�
 tool làm phần bấm chuột lặp đi lặp lại. Nó dùng chính tài khoản của bạn, và chỉ
 làm những gì bạn vẫn làm bằng tay.
 
-Bộ này (bản 14/12/2026) đã có sẵn Python bên trong thư mục python\, nên không cần
+Bộ này (bản 15/12/2026) đã có sẵn Python bên trong thư mục python\, nên không cần
 cài gì thêm.
 Dữ liệu của bạn nằm trong thư mục data\ ngay cạnh chay.bat — không ghi vào ổ C
 hay registry. Muốn dọn sạch thì xoá cả thư mục là xong.
@@ -24,6 +24,7 @@ Máy cần: Windows 10/11 64-bit, có mạng vào được trang thư viện c�
 4. Một cửa sổ đen hiện ra, trong đó có dòng:
        UI: http://127.0.0.1:8770
    Mở Chrome/Edge/Cốc Cốc, gõ đúng địa chỉ đó. Trang web của tool hiện ra.
+   (Gõ localhost:8770 thay cho 127.0.0.1:8770 cũng được.)
 5. Lúc muốn tắt: bấm "Dừng" trên trang web, rồi đóng cửa sổ đen.
    Đừng đóng cửa sổ đen khi tool đang chạy — công việc sẽ bị cắt giữa chừng.
 
@@ -107,6 +108,8 @@ server chấp nhận.
 -------------------
 Không mở được trang web
     Cửa sổ đen đã tắt, hoặc port khác 8770. Xem lại dòng "UI: …" trong cửa sổ đen.
+    Nếu gõ localhost không vào được (một số máy ưu tiên IPv6), thử lại bằng
+    127.0.0.1 — cả hai đều trỏ về máy bạn.
 Báo "Không tìm thấy Python…"
     Chưa giải nén đủ thư mục python\, hoặc antivirus vừa xoá python\python.exe.
 Báo "Đang chạy, dừng trước đã"
@@ -120,8 +123,11 @@ Bị báo quá nhiều yêu cầu
     Giảm Worker về 1–2 và chạy lúc khác, đừng chạy cùng lúc nhiều máy.
 Cửa sổ đen hiện một đống chữ lỗi khi bạn đóng tab trình duyệt
     Bản cũ để lại lỗi này; bản 14/12 đã sửa. Tải lại bản mới là hết.
+Cửa sổ đen hiện "UnicodeEncodeError: 'charmap'…"
+    Bản trước 15/12 gặp lỗi này khi chạy trực tiếp bằng python. Bản 15/12 đã sửa:
+    tải lại bản mới (chạy qua chay.bat cũng tránh được lỗi này).
 Tên bài hiện ô vuông hoặc chữ lạ
-    Bản cũ lưu chữ theo bảng mã của Windows nên có bài bị lỗi. Bản 14/12 lưu
+    Bản cũ lưu chữ theo bảng mã của Windows nên có bài bị lỗi. Bản 15/12 lưu
     đúng tiếng Việt/emoji; nếu vẫn thấy lạ thì chụp lại màn hình báo tác giả.
 Lỡ đóng cửa sổ đen
     Mở lại chay.bat. Tiến độ đã lưu vẫn còn, tool làm tiếp phần dở.
