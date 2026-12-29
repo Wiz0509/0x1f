@@ -55,7 +55,7 @@ jobs:
         run: |
           New-Item -ItemType Directory out\dlib-tool-win64 | Out-Null
           Copy-Item python out\dlib-tool-win64\python -Recurse
-          Copy-Item dlib_tool.py,selfcheck.py,chay.bat,'HƯỚNG DẪN SỬ DỤNG.txt' out\dlib-tool-win64\
+          Copy-Item dlib_tool.py,selfcheck.py,chay.bat,LICENSE,'HƯỚNG DẪN SỬ DỤNG.txt' out\dlib-tool-win64\
 
       - name: Nén mức cao nhất
         shell: pwsh
@@ -87,7 +87,7 @@ jobs:
             "| md5 | ``$md5`` |"
             ""
             "Bên trong: ``python\`` (Python 3.12 embeddable, Windows 11 x64 — không cần cài Python),"
-            "``dlib_tool.py``, ``selfcheck.py``, ``chay.bat``, ``HƯỚNG DẪN SỬ DỤNG.txt``. Giải nén rồi double-click ``chay.bat``."
+            "``dlib_tool.py``, ``selfcheck.py``, ``chay.bat``, ``LICENSE`` (MIT), ``HƯỚNG DẪN SỬ DỤNG.txt``. Giải nén rồi double-click ``chay.bat``."
           ) -join "`n"
           gh release view $tag 2>$null
           if ($LASTEXITCODE -ne 0) { gh release create $tag --title $tag } else { gh release edit $tag --title $tag }

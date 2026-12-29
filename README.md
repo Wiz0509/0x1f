@@ -100,3 +100,7 @@ khối. Muốn số liệu toàn trường cần tài khoản giáo viên/thủ 
 
 Dùng cho tài khoản của chính bạn. Việc tự động hoá này đi ngược thiết kế của các bài
 luyện tập; nhà trường có thể gắn cờ nếu để ý log.
+
+## Giấy phép
+
+MIT — xem [`LICENSE`](LICENSE).
